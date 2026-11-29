@@ -42,3 +42,7 @@ The generic live-wire verifier in `CycleLeaves.lean` adapts the implementation u
 Use a checkout of `open-goat/pequalnp-proofs` with its Lean dependencies built. The run used Lean 4.36.0 and repository commit `17052aa4aceba9ece8bd98ad4cda5fb941ad7ac1`. From this directory run `./recheck.sh /path/to/pequalnp-proofs`. This builds the included modules into a temporary directory and prints the axioms of their final theorems. The script also repeats the independent graph enumeration. The graph files are standalone research results outside the desk's unit submissions.
 
 `cases.csv` gives the edge list, cover number, size and theorem name for each case. `benchmark.py` provides a short independent exhaustive search for the adjacent-leaf example. The mathematical optimum is invariant under relabeling input variables, so one representative per isomorphism class suffices.
+
+## Nine-vertex search targets
+
+Two independent enumerations found 90 connected cyclic classes on nine vertices with no triangles or four-cycles. Applying the long-thread theorem and a leaf-deletion test to the eight-vertex results leaves 25 targets. Each target has an explicit edge list and a gate budget for a counterexample. [Derivation and reproduction](nine-vertex.md) · [Search targets](nine-vertex-targets.csv)
