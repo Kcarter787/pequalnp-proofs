@@ -1,0 +1,32 @@
+case,vertices,edges,girth,minimum_cover,gate_count,edge_list,Lean_theorem
+0,5,5,5,3,7,0-1 0-2 1-3 2-4 3-4,FrontierSmall.Graph0.exactSize
+1,6,6,6,3,8,0-1 0-2 1-3 2-4 3-5 4-5,FrontierSmall.Graph1.exactSize
+2,6,6,5,3,8,0-5 1-2 1-3 2-4 3-5 4-5,FrontierSmall.Graph2.exactSize
+3,7,7,5,4,10,0-1 1-6 2-3 2-4 3-5 4-6 5-6,FrontierSmall.Graph3.exactSize
+4,7,7,5,3,9,0-5 1-6 2-3 2-4 3-5 4-6 5-6,FrontierSmall.Graph4.exactSize
+5,7,7,5,3,9,0-5 1-6 2-3 2-5 3-6 4-5 4-6,FrontierSmall.Graph5.exactSize
+6,7,8,5,4,11,0-1 0-5 1-6 2-3 2-5 3-6 4-5 4-6,FrontierSmall.Graph6.exactSize
+7,7,7,6,3,9,0-6 1-2 1-3 2-4 3-5 4-6 5-6,FrontierSmall.Graph7.exactSize
+8,7,7,5,3,9,0-6 1-6 2-3 2-4 3-5 4-6 5-6,FrontierSmall.Graph8.exactSize
+9,8,8,5,4,11,0-1 1-4 2-3 2-5 3-6 4-7 5-7 6-7,Frontier.Graph9.exactSize
+10,8,8,6,4,11,0-1 1-7 2-3 2-4 3-5 4-6 5-7 6-7,Frontier.Graph10.exactSize
+11,8,8,5,4,11,0-2 1-6 2-7 3-4 3-5 4-6 5-7 6-7,Frontier.Graph11.exactSize
+12,8,8,5,4,11,0-2 1-6 2-7 3-4 3-6 4-7 5-6 5-7,Frontier.Graph12.exactSize
+13,8,8,5,4,11,0-2 1-7 2-7 3-4 3-5 4-6 5-7 6-7,Frontier.Graph13.exactSize
+14,8,9,5,4,12,0-1 0-2 1-6 2-7 3-4 3-6 4-7 5-6 5-7,Frontier.Graph14.exactSize
+15,8,9,5,4,12,0-2 0-3 1-4 1-5 2-6 3-7 4-6 5-7 6-7,Frontier.Graph15.exactSize
+16,8,8,5,4,11,0-5 1-6 2-7 3-4 3-5 4-6 5-7 6-7,Frontier.Graph16.exactSize
+17,8,8,5,3,10,0-5 1-6 2-7 3-5 3-6 4-5 4-7 6-7,Frontier.Graph17.exactSize
+18,8,9,5,4,12,0-5 1-2 1-6 2-7 3-4 3-6 4-7 5-6 5-7,Frontier.Graph18.exactSize
+19,8,9,5,4,12,0-5 1-2 1-6 2-7 3-5 3-6 4-6 4-7 5-7,Frontier.Graph19.exactSize
+20,8,10,5,4,13,0-4 0-5 1-4 1-6 2-5 2-7 3-6 3-7 4-7 5-6,Frontier.Graph20.exactSize
+21,8,8,5,4,11,0-6 1-6 2-3 2-4 3-5 4-7 5-7 6-7,Frontier.Graph21.exactSize
+22,8,8,6,4,11,0-6 1-7 2-3 2-4 3-5 4-6 5-7 6-7,Frontier.Graph22.exactSize
+23,8,8,6,3,10,0-6 1-7 2-3 2-4 3-6 4-7 5-6 5-7,Frontier.Graph23.exactSize
+24,8,8,6,4,11,0-6 1-7 2-3 2-6 3-7 4-5 4-6 5-7,Frontier.Graph24.exactSize
+25,8,8,5,3,10,0-6 1-7 2-7 3-4 3-5 4-6 5-7 6-7,Frontier.Graph25.exactSize
+26,8,8,5,3,10,0-6 1-7 2-7 3-4 3-6 4-7 5-6 5-7,Frontier.Graph26.exactSize
+27,8,9,6,4,12,0-1 0-6 1-7 2-3 2-6 3-7 4-5 4-6 5-7,Frontier.Graph27.exactSize
+28,8,9,5,4,12,0-7 1-3 1-6 2-4 2-6 3-7 4-7 5-6 5-7,Frontier.Graph28.exactSize
+29,8,8,6,3,10,0-7 1-7 2-3 2-4 3-5 4-6 5-7 6-7,Frontier.Graph29.exactSize
+30,8,8,5,3,10,0-7 1-7 2-7 3-4 3-5 4-6 5-7 6-7,Frontier.Graph30.exactSize
