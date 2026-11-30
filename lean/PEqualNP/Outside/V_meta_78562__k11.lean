@@ -3,9 +3,3133 @@ import PEqualNP.Defs
 import PEqualNP.Library.LRAT.LinkN2
 
 namespace PEqualNP.Outside.V_meta_78562__k11_aux
+namespace MonoFront64141
+
+abbrev W := BitVec 25
+abbrev Row := Fin 25
+abbrev Wire := Row → Bool
+def obs (w : W) : Wire := fun r => w.getLsbD r.val
+def word (op : Bool) (a b : W) := if op then a ||| b else a &&& b
+def meetW (op : Bool) (a b : Wire) : Wire := if op then fun r => a r || b r else fun r => a r && b r
+def better (T a z : W) : Bool :=
+  ((z &&& ~~~a &&& T) == 0) && ((a &&& ~~~z &&& ~~~T) == 0)
+def Toward (T a b : Wire) := ∀ r, a r=T r → b r=T r
+theorem toward_refl (T a : Wire) : Toward T a a := fun _ h => h
+theorem toward_trans {T a b c} (h : Toward T a b) (g : Toward T b c) : Toward T a c := fun i e => g i (h i e)
+theorem toward_comb {T a b c d} (e : Toward T a c) (f : Toward T b d) (o : Bool) :
+    Toward T (meetW o a b) (meetW o c d) := by
+  intro r hold
+  have es:=e r; have fs:=f r
+  cases o <;> cases va : a r <;> cases vb : b r <;> cases vc : c r <;> cases vd : d r <;> cases vt : T r <;> simp_all [meetW]
+theorem obs_word (o : Bool) (a b : W) : obs (word o a b)=meetW o (obs a) (obs b) := by
+  funext r; cases o <;> simp [word,obs,meetW]
+theorem better_sound {T a z : W} (h : better T a z=true) : Toward (obs T) (obs z) (obs a) := by
+  simp [better] at h
+  intro r h0
+  have h1 := congrArg (fun v : W => v.getLsbD r.val) h.1
+  have h2 := congrArg (fun v : W => v.getLsbD r.val) h.2
+  simp [obs,BitVec.getLsbD_not, r.isLt] at h1 h2 h0 ⊢
+  cases ha : a[r.val] <;> cases hz : z[r.val] <;> cases ht : T[r.val] <;> simp_all
+theorem obs_inj {a b : W} (h : obs a=obs b) : a=b := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  exact congrFun h ⟨i,hi⟩
+theorem better_self (T w : W) : better T w w=true := by simp [better,BitVec.and_assoc,BitVec.and_not_self]
+
+def stock (roots av : Finset W) : Finset W := insert 0 (insert (BitVec.allOnes 25) (roots ∪ av))
+def Fresh (T : W) (roots av : Finset W) (z : W) := ∀ x∈stock roots av, better T x z=false
+theorem fresh_mono {T roots av bv z} (h : Fresh T roots av z) (sub : bv⊆av) : Fresh T roots bv z := by
+  intro x hx
+  apply h x
+  simp only [stock,Finset.mem_insert,Finset.mem_union] at hx ⊢
+  exact hx.imp_right (fun v => v.imp_right (fun w => w.imp_right (fun m => sub m)))
+
+inductive Front (T : W) (roots : Finset W) : Nat → Finset W → Prop
+  | start : Front T roots 0 roots
+  | add {p av a b o} (prev : Front T roots p av) (ha : a∈av) (hb : b∈av) (ne : a≠b)
+      (fresh : Fresh T roots av (word o a b)) : Front T roots (p+1) (insert (word o a b) av)
+
+theorem front_root {T roots p av} (f : Front T roots p av) : roots⊆av := by
+  induction f with
+  | start => exact fun _ h => h
+  | add _ _ _ _ _ ih => exact fun _ h => Finset.mem_insert_of_mem (ih h)
+
+inductive Live (T : W) (roots : Finset W) : Nat → Finset W → Prop
+  | done : Live T roots 0 {T}
+  | join {s rest a b o} (ne : a≠b) (fresh : Fresh T roots (insert a (insert b rest)) (word o a b))
+      (tail : Live T roots s (insert (word o a b) rest)) :
+      Live T roots (s+1) (insert a (insert b rest))
+
+theorem front_back {T roots k av} (h : Front T roots k av) {t S}
+    (sub : S ⊆ av) (tail : Live T roots t S) :
+    ∃ j ≤ k+t, ∃ start ⊆ roots, Live T roots j start := by
+  induction h generalizing S t with
+  | start => exact ⟨t,by omega,S,sub,tail⟩
+  | @add k av a b o prev ha hb ne fresh ih =>
+    by_cases z : word o a b ∈ S
+    · let R := S.erase (word o a b)
+      have inR : R⊆av := by
+        intro x hx
+        obtain ⟨nz,hs⟩ := Finset.mem_erase.mp hx
+        exact (Finset.mem_insert.mp (sub hs)).resolve_left nz
+      have inp : insert a (insert b R) ⊆ av := Finset.insert_subset ha (Finset.insert_subset hb inR)
+      have prevTail := Live.join ne (fresh_mono fresh inp) (rest:=R) (by simpa [R,z] using tail)
+      obtain ⟨j,hj,st,hs,live⟩ := ih inp prevTail
+      exact ⟨j,by omega,st,hs,live⟩
+    · have sub' : S⊆av := by
+        intro x hx
+        rcases Finset.mem_insert.mp (sub hx) with rfl|h
+        · exact (z hx).elim
+        · exact h
+      obtain ⟨j,hj,st,hs,live⟩ := ih sub' tail
+      exact ⟨j,by omega,st,hs,live⟩
+
+theorem live_width {T roots t S} (l : Live T roots t S) : S.card≤t+1 := by
+  induction l with
+  | done => simp
+  | @join s R a b o ne fresh tail ih =>
+    have zz : word o a b ∉ R := by
+      intro h
+      have bad := fresh (word o a b) (by simp [stock,h])
+      simp [better_self] at bad
+    rw [Finset.card_insert_of_notMem zz] at ih
+    have x:=Finset.card_insert_le a (insert b R)
+    have y:=Finset.card_insert_le b R
+    omega
+
+theorem live_sep {T roots t S} (l : Live T roots t S) {p n : Row} (hp : obs T p=true) (hn : obs T n=false) :
+    ∃ w∈S, obs w p=true ∧ obs w n=false := by
+  induction l with
+  | done => exact ⟨T,by simp,hp,hn⟩
+  | @join s R a b o ne fresh tail ih =>
+    obtain ⟨w,hw,h1,h2⟩ := ih
+    rcases Finset.mem_insert.mp hw with rfl|hw
+    · rw [obs_word] at h1 h2
+      by_cases ha : obs a p=true ∧ obs a n=false
+      · exact ⟨a,by simp,ha⟩
+      · refine ⟨b,by simp,?_⟩
+        cases o <;> cases av : obs a p <;> cases an : obs a n <;>
+          cases bv : obs b p <;> cases bn : obs b n <;> simp_all [meetW]
+    · exact ⟨w,by simp [hw],h1,h2⟩
+end MonoFront64141
+
+namespace MonoFront64141
+def Covers (T : W) (roots av : Finset W) (f : Wire) :=
+  ∃ w∈stock roots av, Toward (obs T) f (obs w)
+
+theorem in_stock {roots av : Finset W} {x} (hx : x∈av) : x∈stock roots av := by simp [stock,hx]
+theorem covered_approx {T roots av f} {w} (h : w∈stock roots av) (eq : f=obs w) : Covers T roots av f :=
+  ⟨w,h,eq ▸ toward_refl _ _⟩
+theorem covers_mono {T roots av bv f} (sub : av⊆bv) (h : Covers T roots av f) : Covers T roots bv f := by
+  obtain ⟨w,hw,ok⟩ := h
+  refine ⟨w,?_,ok⟩
+  simp only [stock,Finset.mem_insert,Finset.mem_union] at hw ⊢
+  exact hw.imp_right (fun e => e.imp_right (fun m => m.imp_right (fun z => sub z)))
+theorem covers_const (T : W) (roots av : Finset W) (v : Bool) : Covers T roots av (fun _ => v) := by
+  cases v
+  · apply covered_approx (w:=0) (by simp [stock]); funext r; simp [obs]
+  · apply covered_approx (w:=BitVec.allOnes 25) (by simp [stock]); funext r; simp only [obs,BitVec.getLsbD_allOnes,decide_eq_true r.isLt]
+theorem word_idem (o : Bool) (a : W) : word o a a = a := by cases o <;> simp only [word, Bool.false_eq_true,ite_false,ite_true,BitVec.allOnes_and,BitVec.and_allOnes,BitVec.or_allOnes,BitVec.allOnes_or,BitVec.zero_and,BitVec.and_zero,BitVec.or_zero,BitVec.zero_or] <;> simp
+theorem word_const_left (o : Bool) (a b : W) (h : a=0 ∨ a=BitVec.allOnes 25) :
+    word o a b = a ∨ word o a b = b := by rcases h with rfl|rfl <;> cases o <;> simp only [word, Bool.false_eq_true,ite_false,ite_true,BitVec.allOnes_and,BitVec.and_allOnes,BitVec.or_allOnes,BitVec.allOnes_or,BitVec.zero_and,BitVec.and_zero,BitVec.or_zero,BitVec.zero_or] <;> simp
+theorem word_const_right (o : Bool) (a b : W) (h : b=0 ∨ b=BitVec.allOnes 25) :
+    word o a b = a ∨ word o a b = b := by rcases h with rfl|rfl <;> cases o <;> simp only [word, Bool.false_eq_true,ite_false,ite_true,BitVec.allOnes_and,BitVec.and_allOnes,BitVec.or_allOnes,BitVec.allOnes_or,BitVec.zero_and,BitVec.and_zero,BitVec.or_zero,BitVec.zero_or] <;> simp
+theorem prev_or_const {T roots p av} (front : Front T roots p av) {a} (h : a∈stock roots av) :
+    a∈av ∨ (a=0 ∨ a=BitVec.allOnes 25) := by
+  simp only [stock,Finset.mem_insert,Finset.mem_union] at h
+  rcases h with h|h|h|h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr h)
+  · exact Or.inl (front_root front h)
+  · exact Or.inl h
+
+theorem cover_gate {T roots p av a b} (front : Front T roots p av)
+    (ca : Covers T roots av a) (cb : Covers T roots av b) (o : Bool) :
+    ∃ j ≤ p+1, ∃ next, Front T roots j next ∧ av⊆next ∧ Covers T roots next (meetW o a b) := by
+  obtain ⟨x,hx,ex⟩ := ca
+  obtain ⟨y,hy,ey⟩ := cb
+  have ok : Toward (obs T) (meetW o a b) (obs (word o x y)) := by
+    rw [obs_word]; exact toward_comb ex ey o
+  by_cases f : Fresh T roots av (word o x y)
+  · have old : word o x y ∉ stock roots av := fun h => by simpa [better_self] using f _ h
+    have forbid : ¬(word o x y = x ∨ word o x y = y) := fun h => by rcases h with e|e <;> apply old <;> simp_all
+    have ax : x∈av := (prev_or_const front hx).resolve_right (fun h => forbid (word_const_left o x y h))
+    have ay : y∈av := (prev_or_const front hy).resolve_right (fun h => forbid (word_const_right o x y h))
+    have ne : x≠y := by rintro rfl; exact forbid (Or.inl (word_idem o x))
+    exact ⟨_,Nat.le_refl _,_,Front.add front ax ay ne f,Finset.subset_insert _ _,
+      _,in_stock (Finset.mem_insert_self _ _),ok⟩
+  · unfold Fresh at f
+    push_neg at f
+    obtain ⟨w,hw,hit⟩ := f
+    exact ⟨p,by omega,av,front,Finset.Subset.refl _,w,hw,toward_trans ok (better_sound (by cases h : better T w (word o x y) <;> simp_all))⟩
+
+theorem finish_front {T roots p av} (front : Front T roots p av) (last : Covers T roots av (obs T))
+    (nz : T≠0) (no : T≠BitVec.allOnes 25) : ∃ j ≤ p, ∃ st⊆roots, Live T roots j st := by
+  obtain ⟨w,hw,ok⟩ := last
+  have e : w=T := obs_inj (funext fun r => ok r rfl)
+  subst w
+  have mem := (prev_or_const front hw).resolve_right (fun h => h.elim nz no)
+  simpa using front_back front (Finset.singleton_subset_iff.mpr mem) (Live.done (T:=T) (roots:=roots))
+end MonoFront64141
+
+namespace MonoContract64141
+
+abbrev Row := Fin 25
+abbrev Wire := Row → Bool
+
+def comb (isOr : Bool) (a b : Wire) : Wire :=
+  if isOr then fun r => a r || b r else fun r => a r && b r
+
+def Constant (a : Wire) : Prop := ∃ b : Bool, a = fun _ => b
+
+noncomputable def wcost (a : Wire) : Nat := by
+  classical
+  exact if Constant a then 1 else 0
+
+noncomputable def wmass (xs : List Wire) : Nat := (xs.map wcost).sum
+
+def Avail (bank : List Wire) (a : Wire) : Prop := a ∈ bank ∨ Constant a
+
+def Supply (bank xs : List Wire) : Prop := ∀ a ∈ xs, Avail bank a
+
+def Reach (roots : List Wire) : Nat → List Wire → Prop
+  | 0, bank => bank = roots
+  | p + 1, next => ∃ (op : Bool) (bank : List Wire) (a b : Wire),
+      Reach roots p bank ∧ Avail bank a ∧ Avail bank b ∧ next = comb op a b :: bank
+
+def kept {α : Type} (save : Bool) (x : α) (xs : List α) : List α :=
+  if save then x :: xs else xs
+
+def Run (goal : Wire) : Nat → List Wire → Prop
+  | 0, zs => List.Perm [goal] zs
+  | s + 1, zs => ∃ (op ka kb : Bool) (a b : Wire) (rest : List Wire),
+      (a :: b :: rest).Perm zs ∧ Run goal s (comb op a b :: kept ka a (kept kb b rest))
+
+lemma avail_cons {bank : List Wire} {v : Wire} (w : Wire) (h : Avail bank v) :
+    Avail (w :: bank) v :=
+  h.imp (List.mem_cons_of_mem _) id
+
+lemma from_const (op : Bool) {a b : Wire} {bank : List Wire} (h : Constant a ∨ Constant b)
+    (ha : Avail bank a) (hb : Avail bank b) : Avail bank (comb op a b) := by
+  rcases h with ⟨v, rfl⟩ | ⟨v, rfl⟩ <;> cases op <;> cases v
+  · exact Or.inr ⟨false, funext fun _ => by simp [comb]⟩
+  · simpa [comb] using hb
+  · simpa [comb] using hb
+  · exact Or.inr ⟨true, funext fun _ => by simp [comb]⟩
+  · exact Or.inr ⟨false, funext fun _ => by simp [comb]⟩
+  · simpa [comb] using ha
+  · simpa [comb] using ha
+  · exact Or.inr ⟨true, funext fun _ => by simp [comb]⟩
+
+lemma both_const (op : Bool) {a b : Wire} (ha : Constant a) (hb : Constant b) :
+    Constant (comb op a b) := by
+  obtain ⟨v, rfl⟩ := ha
+  obtain ⟨w, rfl⟩ := hb
+  cases op <;> exact ⟨_, rfl⟩
+
+lemma extend_comb (roots : List Wire) {p bank a b} (op : Bool)
+    (hp : Reach roots p bank) (ha : Avail bank a) (hb : Avail bank b) :
+    ∃ q next, Reach roots q next ∧ Avail next (comb op a b) ∧
+      (∀ v, Avail bank v → Avail next v) ∧
+      q + wcost a + wcost b ≤ p + 1 + wcost (comb op a b) := by
+  classical
+  by_cases c : Constant a ∨ Constant b
+  · refine ⟨p, bank, hp, from_const op c ha hb, fun _ h => h, ?_⟩
+    by_cases ca : Constant a <;> by_cases cb : Constant b
+    · simp [wcost, ca, cb, both_const op ca cb]
+    · simp [wcost, ca, cb]
+    · simp [wcost, ca, cb]
+    · exact (c.elim ca cb).elim
+  · have ca : ¬Constant a := fun h => c (Or.inl h)
+    have cb : ¬Constant b := fun h => c (Or.inr h)
+    exact ⟨p + 1, _, ⟨op, bank, a, b, hp, ha, hb, rfl⟩, Or.inl (by simp),
+      fun _ h => avail_cons _ h, by simp [wcost, ca, cb]⟩
+
+lemma wmass_kept (a : Wire) (xs : List Wire) (k : Bool) :
+    wmass xs ≤ wmass (kept k a xs) := by
+  cases k <;> simp [kept, wmass]
+
+theorem contraction {goal : Wire} (nc : ¬Constant goal) {s ws}
+    (h : Run goal s ws) (roots : List Wire) {p bank}
+    (hp : Reach roots p bank) (hs : Supply bank ws) :
+    ∃ q next, Reach roots q next ∧ Avail next goal ∧ q + wmass ws ≤ p + s := by
+  classical
+  induction s generalizing ws p bank with
+  | zero =>
+    have hmem : goal ∈ ws := h.mem_iff.mp (by simp)
+    have hlen : wmass ws = wcost goal := by
+      have he := (h.map wcost).sum_eq
+      simpa [wmass] using he.symm
+    exact ⟨p, bank, hp, hs goal hmem, by simp [hlen, wcost, nc]⟩
+  | succ s ih =>
+    obtain ⟨op, ka, kb, a, b, rest, perm, tail⟩ := h
+    have hsa : Avail bank a := hs a (perm.mem_iff.mp (by simp))
+    have hsb : Avail bank b := hs b (perm.mem_iff.mp (by simp))
+    obtain ⟨r, T, hT, hz, inc, le⟩ := extend_comb roots op hp hsa hsb
+    have ht : Supply T (comb op a b :: kept ka a (kept kb b rest)) := by
+      intro v hv
+      rcases List.mem_cons.mp hv with rfl | hv
+      · exact hz
+      · apply inc
+        apply hs
+        apply perm.mem_iff.mp
+        cases ka <;> cases kb <;> simp [kept] at hv ⊢ <;> tauto
+    obtain ⟨q, W, hW, hv, hl⟩ := ih tail hT ht
+    have hm1 := wmass_kept a (kept kb b rest) ka
+    have hm2 := wmass_kept b rest kb
+    have hp_eq : wmass ws = wcost a + wcost b + wmass rest := by
+      have he := (perm.map wcost).sum_eq
+      simpa [wmass, Nat.add_assoc] using he.symm
+    have hcons : wmass (comb op a b :: kept ka a (kept kb b rest)) =
+        wcost (comb op a b) + wmass (kept ka a (kept kb b rest)) := rfl
+    rw [hcons] at hl
+    exact ⟨q, W, hW, hv, by omega⟩
+
+def restrictW (f : Row → Row) (a : Wire) : Wire := fun r => a (f r)
+
+lemma kept_map {α β : Type} (f : α → β) (k : Bool) (x : α) (l : List α) :
+    (kept k x l).map f = kept k (f x) (l.map f) := by
+  cases k <;> rfl
+
+lemma restrict_comb (f : Row → Row) (op : Bool) (a b : Wire) :
+    restrictW f (comb op a b) = comb op (restrictW f a) (restrictW f b) := by
+  cases op <;> rfl
+
+theorem restrict_run (f : Row → Row) {goal s ws} (h : Run goal s ws) :
+    Run (restrictW f goal) s (ws.map (restrictW f)) := by
+  induction s generalizing ws with
+  | zero => exact h.map _
+  | succ s ih =>
+    obtain ⟨op, ka, kb, a, b, rest, perm, tail⟩ := h
+    have ht := ih tail
+    simp only [List.map_cons, kept_map, restrict_comb] at ht
+    exact ⟨op, ka, kb, restrictW f a, restrictW f b, rest.map (restrictW f),
+      by simpa using perm.map (restrictW f), ht⟩
+
+def Toward (goal a b : Wire) : Prop := ∀ r, a r = goal r → b r = goal r
+
+lemma toward_comb {goal a b a' b' : Wire} (op : Bool)
+    (ha : Toward goal a a') (hb : Toward goal b b') :
+    Toward goal (comb op a b) (comb op a' b') := by
+  intro r
+  have la := ha r
+  have lb := hb r
+  cases op <;> cases hg : goal r <;> cases h1 : a r <;> cases h2 : b r <;>
+    simp_all [comb]
+
+lemma toward_kept {goal a b : Wire} {xs ys : List Wire} (k : Bool)
+    (h : Toward goal a b) (tail : List.Forall₂ (Toward goal) xs ys) :
+    List.Forall₂ (Toward goal) (kept k a xs) (kept k b ys) := by
+  cases k
+  · exact tail
+  · exact List.Forall₂.cons h tail
+
+theorem run_toward {goal : Wire} {s ws reps} (h : Run goal s ws)
+    (rel : List.Forall₂ (Toward goal) ws reps) : Run goal s reps := by
+  induction s generalizing ws reps with
+  | zero =>
+    obtain ⟨aligned, pairs, perm⟩ := List.perm_comp_forall₂ h rel
+    obtain ⟨r, rest, hr, hrest, eq⟩ := List.forall₂_cons_left_iff.mp pairs
+    have empty := List.forall₂_nil_left_iff.mp hrest
+    have same : r = goal := funext fun i => hr i rfl
+    simpa [Run, eq, empty, same] using perm
+  | succ s ih =>
+    obtain ⟨op, ka, kb, a, b, rest, perm, tail⟩ := h
+    obtain ⟨aligned, pairs, hp⟩ := List.perm_comp_forall₂ perm rel
+    obtain ⟨a', xs, ha, hx, rfl⟩ := List.forall₂_cons_left_iff.mp pairs
+    obtain ⟨b', rest', hb, hrest, rfl⟩ := List.forall₂_cons_left_iff.mp hx
+    have rel' := List.Forall₂.cons (toward_comb op ha hb)
+      (toward_kept ka ha (toward_kept kb hb hrest))
+    exact ⟨op, ka, kb, a', b', rest', hp, ih tail rel'⟩
+
+theorem contraction_projected (f : Row → Row) {goal : Wire}
+    (nc : ¬Constant (restrictW f goal)) {s ws reps} (h : Run goal s ws)
+    (roots : List Wire) {p bank} (hp : Reach roots p bank)
+    (rel : List.Forall₂ (Toward (restrictW f goal)) (ws.map (restrictW f)) reps)
+    (hs : Supply bank reps) :
+    ∃ q next, Reach roots q next ∧ Avail next (restrictW f goal) ∧ q + wmass reps ≤ p + s :=
+  contraction nc (run_toward (restrict_run f h) rel) roots hp hs
+
+end MonoContract64141
+
+namespace MonoFront64141
+
+theorem reach_front {T : W} {raw : List W} {p bank} (hr : MonoContract64141.Reach (raw.map obs) p bank) :
+    ∃ q≤p, ∃ av, Front T raw.toFinset q av ∧
+      ∀ v, MonoContract64141.Avail bank v → Covers T raw.toFinset av v := by
+  induction p generalizing bank with
+  | zero =>
+    change bank=raw.map obs at hr
+    subst bank
+    refine ⟨0,by omega,raw.toFinset,Front.start,?_⟩
+    intro v own
+    rcases own with hv|⟨b,rfl⟩
+    · obtain ⟨w,hw,rfl⟩ := List.mem_map.mp hv
+      exact covered_approx (w:=w) (in_stock (by simpa using hw)) rfl
+    · exact covers_const _ _ _ _
+  | succ p ih =>
+    obtain ⟨o,prev,a,b,hr,ha,hb,rfl⟩ := hr
+    obtain ⟨q,hq,av,front,covered⟩ := ih hr
+    obtain ⟨j,hj,next,nf,sub,cover⟩ := cover_gate front (covered _ ha) (covered _ hb) o
+    refine ⟨j,by omega,next,nf,?_⟩
+    intro v hv
+    rcases hv with hv|hc
+    · rcases List.mem_cons.mp hv with rfl|hm
+      · exact cover
+      · exact covers_mono sub (covered _ (Or.inl hm))
+    · exact covers_mono sub (covered _ (Or.inr hc))
+
+theorem reach_live {T : W} {raw : List W} {p bank} (hr : MonoContract64141.Reach (raw.map obs) p bank)
+    (last : MonoContract64141.Avail bank (obs T)) (nz : T≠0) (no : T≠BitVec.allOnes 25) :
+    ∃ j ≤ p, ∃ st⊆raw.toFinset, Live T raw.toFinset j st := by
+  obtain ⟨q,hq,av,front,ok⟩ := reach_front (T:=T) hr
+  obtain ⟨j,hj,st,hs,l⟩ := finish_front front (ok _ last) nz no
+  exact ⟨j,by omega,st,hs,l⟩
+
+open PEqualNP.CircuitLowerBounds
+def rd (ws : List Wire) (i : Nat) : Wire := ws.getD i (fun _ => false)
+def gateWire (ws : List Wire) (g : Gate) : Wire :=
+  fun r => g.op.eval (g.inputs.map fun j => rd ws j r)
+def wireStep (ws : List Wire) (g : Gate) := ws ++ [gateWire ws g]
+def boolStep (ws : List Bool) (g : Gate) := ws ++ [g.op.eval (g.inputs.map fun j => ws.getD j false)]
+def legal (g : Gate) := (g.op = .and ∨ g.op = .or) ∧ g.inputs.length≤2
+
+theorem rd_available {ws bank : List Wire} (carry : ∀ w∈ws, MonoContract64141.Avail bank w) (i : Nat) :
+    MonoContract64141.Avail bank (rd ws i) := by
+  unfold rd List.getD
+  cases h : ws[i]? with
+  | none => exact Or.inr ⟨false,rfl⟩
+  | some v => exact carry _ (List.mem_of_getElem? h)
+
+theorem input_pair {ws : List Wire} {g : Gate} (leg : legal g) {bank} (carry : ∀ w∈ws, MonoContract64141.Avail bank w) :
+    ∃ o a b, MonoContract64141.Avail bank a ∧ MonoContract64141.Avail bank b ∧
+      gateWire ws g=MonoContract64141.comb o a b := by
+  obtain ⟨op,args⟩ := g
+  obtain ⟨ops,sz⟩ := leg
+  rcases ops with rfl|rfl
+  · cases args with
+    | nil => exact ⟨false,fun _ => true,fun _ => true,Or.inr ⟨true,rfl⟩,Or.inr ⟨true,rfl⟩,rfl⟩
+    | cons i rest =>
+      cases rest with
+      | nil => exact ⟨false,rd ws i,fun _ => true,rd_available carry _,Or.inr ⟨true,rfl⟩,rfl⟩
+      | cons j rest =>
+        have eq : rest=[] := by cases rest <;> simp_all
+        subst rest
+        exact ⟨false,rd ws i,rd ws j,rd_available carry _,rd_available carry _,by funext r; simp [gateWire,GateOp.eval,MonoContract64141.comb]⟩
+  · cases args with
+    | nil => exact ⟨true,fun _ => false,fun _ => false,Or.inr ⟨false,rfl⟩,Or.inr ⟨false,rfl⟩,rfl⟩
+    | cons i rest =>
+      cases rest with
+      | nil => exact ⟨true,rd ws i,fun _ => false,rd_available carry _,Or.inr ⟨false,rfl⟩,rfl⟩
+      | cons j rest =>
+        have eq : rest=[] := by cases rest <;> simp_all
+        subst rest
+        exact ⟨true,rd ws i,rd ws j,rd_available carry _,rd_available carry _,by funext r; simp [gateWire,GateOp.eval,MonoContract64141.comb]⟩
+
+theorem circuit_reach_aux {roots p bank ws} (hr : MonoContract64141.Reach roots p bank)
+    (carry : ∀ w∈ws, MonoContract64141.Avail bank w) (gs : List Gate) (lg : ∀ g∈gs,legal g) :
+    ∃ st, MonoContract64141.Reach roots (p+gs.length) st ∧
+      ∀ w∈gs.foldl wireStep ws, MonoContract64141.Avail st w := by
+  induction gs generalizing p bank ws with
+  | nil => exact ⟨bank,hr,carry⟩
+  | cons g gs ih =>
+    obtain ⟨o,a,b,ha,hb,eq⟩ := input_pair (lg g (by simp)) carry
+    let st := gateWire ws g :: bank
+    have ext : MonoContract64141.Reach roots (p+1) st := ⟨o,bank,a,b,hr,ha,hb,by rw [←eq]⟩
+    have supplies : ∀ w∈wireStep ws g, MonoContract64141.Avail st w := by
+      intro w hw
+      rcases List.mem_append.mp hw with m|m
+      · exact MonoContract64141.avail_cons _ (carry _ m)
+      · obtain rfl := List.mem_singleton.mp m; exact Or.inl List.mem_cons_self
+    obtain ⟨s,hs,ho⟩ := ih ext supplies (fun g h => lg g (List.mem_cons_of_mem _ h))
+    exact ⟨s,by simpa [Nat.add_assoc,Nat.add_comm,Nat.add_left_comm] using hs,ho⟩
+
+theorem eval_rd (ws : List Wire) (i : Nat) (r : Row) : (ws.map (fun v => v r)).getD i false=rd ws i r := by
+  induction ws generalizing i with
+  | nil => rfl
+  | cons w ws ih => cases i with | zero => rfl | succ i => exact ih _
+theorem eval_step (ws : List Wire) (g : Gate) (r : Row) :
+    (wireStep ws g).map (fun v => v r)=boolStep (ws.map fun v => v r) g := by
+  simp only [wireStep,boolStep,gateWire,List.map_append,List.map_cons,List.map_nil,eval_rd]
+theorem eval_scan (gs : List Gate) (ws : List Wire) (r : Row) :
+    (gs.foldl wireStep ws).map (fun v => v r)=gs.foldl boolStep (ws.map fun v => v r) := by
+  induction gs generalizing ws with
+  | nil => rfl
+  | cons g gs ih => simp only [List.foldl_cons,ih,eval_step]
+end MonoFront64141
+
+namespace MonoFront64141
+
+def singles {α : Type} : List α → List (α × List α)
+  | [] => []
+  | a :: rest => (a, rest) :: (singles rest).map (fun (b, bs) => (b, a :: bs))
+
+def pairs {α : Type} : List α → List (α × α × List α)
+  | [] => []
+  | a :: rest => (singles rest).map (fun (b, bs) => (a, b, bs)) ++
+      (pairs rest).map (fun (b, c, bs) => (b, c, a :: bs))
+
+theorem pick_one {α : Type} {a : α} {ws : List α} (h : a ∈ ws) :
+    ∃ rest, (a, rest) ∈ singles ws ∧ ws.Perm (a :: rest) := by
+  induction ws with
+  | nil => simp at h
+  | cons x xs ih =>
+    rcases List.mem_cons.mp h with e | h
+    · subst x; exact ⟨xs, by simp [singles], .refl _⟩
+    · obtain ⟨rest, hm, hp⟩ := ih h
+      refine ⟨x :: rest, List.mem_cons_of_mem _ (List.mem_map.mpr ⟨(a, rest), hm, rfl⟩), ?_⟩
+      exact (hp.cons x).trans (.swap _ _ _)
+
+theorem pick_two {α : Type} {a b : α} {ws : List α} (ha : a ∈ ws) (hb : b ∈ ws) (hne : a ≠ b) :
+    ∃ rest, ((a, b, rest) ∈ pairs ws ∨ (b, a, rest) ∈ pairs ws) ∧
+      ws.Perm (a :: b :: rest) := by
+  induction ws with
+  | nil => simp at ha
+  | cons x xs ih =>
+    rcases List.mem_cons.mp ha with h | ha
+    · subst x
+      obtain ⟨r, hm, hp⟩ := pick_one ((List.mem_cons.mp hb).resolve_left (Ne.symm hne))
+      exact ⟨r, .inl (List.mem_append_left _ (List.mem_map.mpr ⟨(b, r), hm, rfl⟩)), hp.cons a⟩
+    · rcases List.mem_cons.mp hb with h | hb
+      · subst x
+        obtain ⟨r, hm, hp⟩ := pick_one (ws := xs) (a := a) (by assumption)
+        exact ⟨r, .inr (List.mem_append_left _ (List.mem_map.mpr ⟨(a, r), hm, rfl⟩)),
+          (hp.cons b).trans (.swap _ _ _)⟩
+      · obtain ⟨r, hm, hp⟩ := ih ha hb
+        refine ⟨x :: r, ?_,
+          (hp.cons x).trans ((List.Perm.swap _ _ _).trans ((List.Perm.swap _ _ _).cons a))⟩
+        rcases hm with hm | hm
+        · exact .inl (List.mem_append_right _ (List.mem_map.mpr ⟨(a, b, r), hm, rfl⟩))
+        · exact .inr (List.mem_append_right _ (List.mem_map.mpr ⟨(b, a, r), hm, rfl⟩))
+
+def keepChoices (a b : W) (r : List W) : List (List W) := [r, a :: r, b :: r, a :: b :: r]
+
+theorem recover_kept {ws r : List W} {a b : W} {needed : Finset W}
+    (hp : ws.Perm (a :: b :: r)) (hn : ws.Nodup)
+    (hs : ws.toFinset = insert a (insert b needed)) :
+    ∃ kept ∈ keepChoices a b r, kept.Nodup ∧ kept.toFinset = needed := by
+  have habr := hp.nodup_iff.mp hn
+  have hbase : ws.toFinset = insert a (insert b r.toFinset) := by
+    ext v
+    simp [hp.mem_iff]
+  have henne : ∀ v, v ∈ r ↔ v ∈ needed ∧ v ≠ a ∧ v ≠ b := by
+    intro v
+    have he : (v ∈ insert a (insert b r.toFinset)) ↔ v ∈ insert a (insert b needed) := by
+      rw [← hbase, ← hs]
+    simp only [Finset.mem_insert, List.mem_toFinset] at he
+    simp only [List.nodup_cons, List.mem_cons, not_or] at habr
+    grind
+  by_cases ha : a ∈ needed <;> by_cases hb : b ∈ needed
+  · refine ⟨a :: b :: r, by simp [keepChoices], habr, ?_⟩
+    ext v; simp [henne]; grind
+  · refine ⟨a :: r, by simp [keepChoices], ?_, ?_⟩
+    · simp_all [List.nodup_cons]
+    · ext v; simp [henne]; grind
+  · refine ⟨b :: r, by simp [keepChoices], (List.nodup_cons.mp habr).2, ?_⟩
+    ext v; simp [henne]; grind
+  · refine ⟨r, by simp [keepChoices], (List.nodup_cons.mp (List.nodup_cons.mp habr).2).2, ?_⟩
+    ext v; simp [henne]; grind
+
+def Dead (T : W) (raw : List W) (k : Nat) (ws : List W) :=
+  ∀ t ≤ k, ¬Live T raw.toFinset t ws.toFinset
+def canGate (T : W) (raw ws : List W) (z : W) :=
+  !((0 :: BitVec.allOnes 25 :: raw ++ ws).any fun u => better T u z)
+theorem gate_enabled {T raw ws z} (hf : Fresh T (List.toFinset raw) (List.toFinset ws) z) :
+    canGate T raw ws z=true := by
+  simp only [canGate,Bool.not_eq_true',List.any_eq_false]
+  intro u hu
+  simp [hf u (by simpa [stock] using hu)]
+
+def nextOK (T : W) (raw : List W) (k : Nat) (ws : List W) (check : List W → Bool) :=
+  !(ws.contains T) && (pairs ws).all fun (a,b,other) =>
+    [false,true].all fun o =>
+      let z := word o a b
+      !(canGate T raw ws z) ||
+        (keepChoices a b other).all fun r => decide (k+1 < r.length+1) || check (z::r)
+
+theorem word_comm (o : Bool) (a b : W) : word o a b=word o b a := by
+  cases o <;> simp [word,BitVec.and_comm,BitVec.or_comm]
+
+theorem live_zero_shape {T roots S} (h : Live T roots 0 S) : S={T} := by cases h; rfl
+theorem live_succ_shape {T roots S t} (h : Live T roots (t+1) S) :
+    ∃ (r : Finset W) (a b : W) (o : Bool), a≠b ∧ Fresh T roots S (word o a b) ∧
+      Live T roots t (insert (word o a b) r) ∧ S=insert a (insert b r) := by
+  cases h with | join e f c => exact ⟨_,_,_,_,e,f,c,rfl⟩
+
+theorem next_dead {T raw k ws check} (nd : ws.Nodup) (ok : nextOK T raw k ws check=true)
+    (sound : ∀ s, s.Nodup → check s=true → Dead T raw k s) : Dead T raw (k+1) ws := by
+  intro t ht h
+  simp only [nextOK,Bool.and_eq_true,Bool.not_eq_true'] at ok
+  have out : T∉ws := by simpa using ok.1
+  cases t with
+  | zero =>
+    have e : ws.toFinset={T} := live_zero_shape h
+    apply out; exact List.mem_toFinset.mp (e ▸ Finset.mem_singleton_self T)
+  | succ t =>
+    obtain ⟨r,a,b,o,ne,hf,tail,hs⟩ := live_succ_shape h
+    have ha : a∈ws := List.mem_toFinset.mp (by rw [hs]; simp)
+    have hb : b∈ws := List.mem_toFinset.mp (by rw [hs]; simp)
+    have act : ∀ (x y : W) (l : List W), (x,y,l)∈pairs ws →
+        ws.Perm (x::y::l) → ws.toFinset=insert x (insert y r) →
+        word o x y=word o a b → False := by
+      intro x y l mem perm eq zw
+      obtain ⟨rest,hrest,drest,hr⟩ := recover_kept perm nd eq
+      have znot : word o a b∉rest := by
+        intro hz
+        have hw : word o a b∈ws.toFinset := by rw [eq]; simp [←hr,hz]
+        have f := hf (word o a b) (in_stock hw)
+        simp [better_self] at f
+      have dn : (word o a b::rest).Nodup := List.nodup_cons.mpr ⟨znot,drest⟩
+      have tail' : Live T raw.toFinset t (word o a b::rest).toFinset := by simpa [hr] using tail
+      have width := live_width tail'
+      rw [List.toFinset_card_of_nodup dn] at width
+      have lean : ¬ k+1 < rest.length+1 := by simp at width; omega
+      have gates := List.all_eq_true.mp (List.all_eq_true.mp ok.2 _ mem) o (by cases o <;> simp)
+      rw [zw] at gates
+      simp only [gate_enabled hf,Bool.not_true,Bool.false_or] at gates
+      have hit := List.all_eq_true.mp gates _ hrest
+      simp [lean] at hit
+      exact sound _ dn hit t (by omega) tail'
+    obtain ⟨l,mem,pm⟩ := pick_two ha hb ne
+    rcases mem with m|m
+    · exact act _ _ _ m pm hs rfl
+    · exact act _ _ _ m (pm.trans (List.Perm.swap _ _ _)) (hs.trans (Finset.insert_comm _ _ _)) (word_comm _ _ _)
+
+def counter (T : W) (p n : Row) (ws : List W) :=
+  obs T p && !obs T n && !(ws.any fun w => obs w p && !obs w n)
+theorem counter_dead {T raw k p n ws} (hit : counter T p n ws=true) : Dead T raw k ws := by
+  intro t ht h
+  simp only [counter,Bool.and_eq_true,Bool.not_eq_true'] at hit
+  obtain ⟨w,hw,ea,eb⟩ := live_sep h hit.1.1 hit.1.2
+  have wh := List.any_eq_false.mp hit.2 w (List.mem_toFinset.mp hw)
+  simp [ea,eb] at wh
+
+def baseOK (T : W) (ws : List W) := !ws.contains T
+theorem base_dead {T raw ws} (ok : baseOK T ws=true) : Dead T raw 0 ws := by
+  intro t ht h
+  have e : t=0 := by omega
+  subst t
+  have he : ws.toFinset={T} := live_zero_shape h
+  have hm : T∈ws := List.mem_toFinset.mp (he ▸ Finset.mem_singleton_self _)
+  simp [baseOK,hm] at ok
+end MonoFront64141
+
+namespace MonoSlice64141
+
+open MonoContract64141
+open MonoFront64141 (W obs word obs_word Live Fresh stock better better_self better_sound obs_inj)
+
+private lemma live_to_run_aux {T roots t S}
+    (live : Live T roots t S) {ws : List W} (nd : ws.Nodup)
+    (eqv : ws.toFinset = S) : Run (obs T) t (ws.map obs) := by
+  induction live generalizing ws with
+  | done =>
+    have perm : [T].Perm ws :=
+      List.perm_of_nodup_nodup_toFinset_eq (by simp) nd (by simp [eqv])
+    exact perm.map _
+  | @join s rest a b op ne fresh tail ih =>
+    let z := word op a b
+    have zFresh : z ∉ insert a (insert b rest) := by
+      intro hz
+      have hzStock : z ∈ stock roots (insert a (insert b rest)) :=
+        Finset.mem_insert_of_mem (Finset.mem_insert_of_mem (Finset.mem_union_right _ hz))
+      have hf := fresh z hzStock
+      rw [better_self] at hf
+      contradiction
+    let base := ((rest.erase a).erase b).toList
+    let ka := decide (a ∈ rest)
+    let kb := decide (b ∈ rest)
+    let survivors := kept ka a (kept kb b base)
+    have hBase : base.toFinset = (rest.erase a).erase b := by simp [base]
+    have noA : a ∉ base := by simp [base]
+    have noB : b ∉ base := by simp [base]
+    have nBase : base.Nodup := Finset.nodup_toList _
+    have nSurvivors : survivors.Nodup := by
+      cases ha : ka <;> cases hb : kb <;> simp [survivors, kept, ha, hb, nBase, noA, noB, ne]
+    have hSurvivors : survivors.toFinset = rest := by
+      have keepSet (c : Bool) (x : W) (l : List W) :
+          (kept c x l).toFinset = if c then insert x l.toFinset else l.toFinset := by
+        cases c <;> simp [kept]
+      change (kept ka a (kept kb b base)).toFinset = rest
+      rw [keepSet, keepSet, hBase]
+      ext x
+      by_cases ha : a ∈ rest <;> by_cases hb : b ∈ rest <;>
+        by_cases xa : x = a <;> by_cases xb : x = b <;> simp_all [ka, kb]
+    have noZ : z ∉ survivors := by
+      intro hz
+      have hm : z ∈ rest := hSurvivors ▸ List.mem_toFinset.mpr hz
+      exact zFresh (by simp [hm])
+    have mapped := ih (ws := z :: survivors)
+      (List.nodup_cons.mpr ⟨noZ, nSurvivors⟩) (by simp [z, hSurvivors])
+    have perm : (a :: b :: base).Perm ws := by
+      apply List.perm_of_nodup_nodup_toFinset_eq (by simp [ne, noA, noB, nBase]) nd
+      rw [eqv]
+      ext x
+      by_cases xa : x = a <;> by_cases xb : x = b <;> simp_all
+    change Run (obs T) s ((z :: kept ka a (kept kb b base)).map obs) at mapped
+    simp only [List.map_cons, kept_map, z, obs_word] at mapped
+    exact ⟨op, ka, kb, obs a, obs b, base.map obs, perm.map _, mapped⟩
+
+theorem live_to_run {T roots t} {ws : List W}
+    (live : Live T roots t ws.toFinset) (nd : ws.Nodup) :
+    Run (obs T) t (ws.map obs) :=
+  live_to_run_aux live nd rfl
+
+def pickRow (rows : List Nat) (i : Row) : Row :=
+  ⟨rows.getD i.val 0 % 25, Nat.mod_lt _ (by decide)⟩
+
+def projectWord (rows : List Nat) (w : W) : W :=
+  (BitVec.ofBoolListLE (List.ofFn (fun i : Row => obs w (pickRow rows i)))).cast (by simp)
+
+lemma obs_projectWord (rows : List Nat) (w : W) :
+    obs (projectWord rows w) = restrictW (pickRow rows) (obs w) := by
+  funext r
+  change (projectWord rows w).getLsbD r.val = obs w (pickRow rows r)
+  unfold projectWord
+  rw [BitVec.getLsbD_cast, BitVec.getLsbD_ofBoolListLE]
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_ofFn, r.isLt, dite_true, Option.getD_some]
+
+def ones : W := BitVec.allOnes 25
+
+lemma obs_zero : obs (0 : W) = (fun _ => false) := by
+  funext r
+  simp [obs]
+
+lemma obs_ones : obs ones = (fun _ => true) := by
+  funext r
+  simp only [obs, ones, BitVec.getLsbD_allOnes, r.isLt, decide_true]
+
+def constWord (w : W) : Bool := w == 0 || w == ones
+
+lemma constWord_sound {w : W} (h : constWord w = true) : Constant (obs w) := by
+  simp only [constWord, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with rfl | rfl
+  · exact ⟨false, obs_zero⟩
+  · exact ⟨true, obs_ones⟩
+
+lemma constWord_complete {w : W} (h : Constant (obs w)) : constWord w = true := by
+  obtain ⟨b, hb⟩ := h
+  cases b
+  · have eq := obs_inj (hb.trans obs_zero.symm)
+    simp [constWord, eq]
+  · have eq := obs_inj (hb.trans obs_ones.symm)
+    simp [constWord, eq]
+
+lemma nonconstant_of_word {w : W} (h : constWord w = false) : ¬Constant (obs w) := by
+  intro hc
+  rw [constWord_complete hc] at h
+  contradiction
+
+def constCount (ws : List W) : Nat := ws.countP constWord
+
+lemma wmass_obs (ws : List W) : wmass (ws.map obs) = constCount ws := by
+  classical
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    change wcost (obs w) + wmass (ws.map obs) = (w :: ws).countP constWord
+    rw [ih, List.countP_cons]
+    cases h : constWord w with
+    | false => simp [wcost, constCount, nonconstant_of_word h]
+    | true => simp [wcost, constCount, constWord_sound h, Nat.add_comm]
+
+def numAvail (bank : List W) (w : W) : Bool := constWord w || bank.contains w
+
+lemma numAvail_sound {bank : List W} {w : W} (h : numAvail bank w = true) :
+    Avail (bank.map obs) (obs w) := by
+  simp only [numAvail, Bool.or_eq_true, List.contains_eq_mem, decide_eq_true_eq] at h
+  rcases h with hc | hm
+  · exact Or.inr (constWord_sound hc)
+  · exact Or.inl (List.mem_map_of_mem hm)
+
+abbrev Prefix := List (Bool × Nat × Nat)
+
+def prefixGate (bank : List W) (gate : Bool × Nat × Nat) : W :=
+  word gate.1 (bank.getD gate.2.1 0) (bank.getD gate.2.2 0)
+
+def prefixBank (bank : List W) : Prefix → List W
+  | [] => bank
+  | gate :: gates => prefixBank (prefixGate bank gate :: bank) gates
+
+private lemma prefixGet_avail (bank : List W) (i : Nat) :
+    Avail (bank.map obs) (obs (bank.getD i 0)) := by
+  simp only [List.getD_eq_getElem?_getD]
+  cases hi : bank[i]? with
+  | none => exact Or.inr ⟨false, obs_zero⟩
+  | some a => exact Or.inl (List.mem_map_of_mem (List.mem_of_getElem? hi))
+
+lemma prefix_reach_append (program : Prefix) (roots : List Wire) {p : Nat} {bank : List W}
+    (reach : Reach roots p (bank.map obs)) :
+    Reach roots (p + program.length) ((prefixBank bank program).map obs) := by
+  induction program generalizing p bank with
+  | nil => simpa [prefixBank] using reach
+  | cons gate tail ih =>
+    obtain ⟨op, i, j⟩ := gate
+    have ext : Reach roots (p + 1) ((prefixGate bank (op,i,j) :: bank).map obs) := by
+      refine ⟨op, _, _, _, reach, prefixGet_avail bank i, prefixGet_avail bank j, ?_⟩
+      simp only [prefixGate, List.map_cons, obs_word]
+      rfl
+    simpa [prefixBank, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih ext
+
+theorem prefix_reach (roots : List W) (program : Prefix) :
+    Reach (roots.map obs) program.length ((prefixBank roots program).map obs) := by
+  simpa using prefix_reach_append program (roots.map obs) (p := 0) (bank := roots) rfl
+
+def Lower (roots : List W) (goal : W) (L : Nat) : Prop :=
+  ∀ p bank, Reach (roots.map obs) p bank → Avail bank (obs goal) → L ≤ p
+
+def repsCheck (rows : List Nat) (goal : W) (bank : List W) : List W → List W → Bool
+  | [], [] => true
+  | w :: ws, r :: reps => better goal r (projectWord rows w) && numAvail bank r &&
+      repsCheck rows goal bank ws reps
+  | _, _ => false
+
+lemma repsCheck_sound {rows : List Nat} {goal : W} {bank ws reps : List W}
+    (check : repsCheck rows goal bank ws reps = true) :
+    List.Forall₂ (Toward (obs goal)) ((ws.map obs).map (restrictW (pickRow rows))) (reps.map obs)
+      ∧ Supply (bank.map obs) (reps.map obs) := by
+  induction ws generalizing reps with
+  | nil =>
+    cases reps with
+    | nil => exact ⟨List.Forall₂.nil, by simp [Supply]⟩
+    | cons r rs => simp [repsCheck] at check
+  | cons w ws ih =>
+    cases reps with
+    | nil => simp [repsCheck] at check
+    | cons r rs =>
+      simp only [repsCheck, Bool.and_eq_true] at check
+      obtain ⟨⟨hbetter, havail⟩, htail⟩ := check
+      obtain ⟨paired, supplied⟩ := ih htail
+      have head : Toward (obs goal) (restrictW (pickRow rows) (obs w)) (obs r) := by
+        rw [← obs_projectWord]
+        exact better_sound hbetter
+      refine ⟨List.Forall₂.cons head paired, ?_⟩
+      intro w hw
+      rcases List.mem_cons.mp hw with rfl | hw
+      · exact numAvail_sound havail
+      · exact supplied w hw
+
+def sliceCheck (rows : List Nat) (parent child : W) (roots : List W)
+    (program : Prefix) (ws reps : List W) (c : Nat) : Bool :=
+  rows.length == 25 && projectWord rows parent == child && !constWord child &&
+    repsCheck rows child (prefixBank roots program) ws reps && decide (c ≤ constCount reps)
+
+theorem slice_bound_of_check {rows : List Nat} {parent child : W} {roots : List W}
+    {program : Prefix} {ws reps : List W} {c L : Nat}
+    (ok : sliceCheck rows parent child roots program ws reps c = true)
+    (lower : Lower roots child L)
+    {parentRoots t} (live : Live parent parentRoots t ws.toFinset) (nd : ws.Nodup) :
+    L + c ≤ t + program.length := by
+  simp only [sliceCheck, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨_, hgoal⟩, hn⟩, hcheck⟩, hmass⟩ := ok
+  have nchild : ¬Constant (obs child) := nonconstant_of_word (by simpa using hn)
+  have goalEq := (obs_projectWord rows parent).symm.trans (congrArg obs hgoal)
+  have nc : ¬Constant (restrictW (pickRow rows) (obs parent)) := by simpa only [goalEq] using nchild
+  obtain ⟨paired, supplied⟩ := repsCheck_sound hcheck
+  have related :
+      List.Forall₂ (Toward (restrictW (pickRow rows) (obs parent)))
+        ((ws.map obs).map (restrictW (pickRow rows))) (reps.map obs) := by
+    simpa only [goalEq] using paired
+  obtain ⟨q, next, hreach, havail, hbound⟩ :=
+    contraction_projected (pickRow rows) nc (live_to_run live nd) (roots.map obs)
+      (prefix_reach roots program) related supplied
+  have lb := lower q next hreach (by simpa only [goalEq] using havail)
+  rw [wmass_obs] at hbound
+  omega
+
+structure BoundPool where
+  rows : List Nat
+  target : W
+  roots : List W
+  program : Prefix
+  bank : List W
+  lower : Nat
+  deriving Inhabited
+
+def validPool (parent : W) (pool : BoundPool) : Bool :=
+  pool.rows.length == 25 && projectWord pool.rows parent == pool.target &&
+    !constWord pool.target && pool.bank == prefixBank pool.roots pool.program
+
+end MonoSlice64141
+
+namespace MonoDirect64141
+
+open MonoContract64141 MonoSlice64141
+open MonoFront64141 (W obs word obs_word Live better better_self better_sound obs_inj)
+
+def betterOn (mask goal a z : W) : Bool :=
+  better goal (a &&& mask) (z &&& mask)
+
+lemma better_complete {T a z : W} (h : Toward (obs T) (obs z) (obs a)) :
+    better T a z = true := by
+  simp only [better, Bool.and_eq_true, beq_iff_eq]
+  constructor <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;>
+    have hv := h ⟨i,hi⟩ <;>
+    cases ha : a.getLsbD i <;> cases hz : z.getLsbD i <;> cases ht : T.getLsbD i <;>
+    simp_all [obs]
+
+lemma rows_in_mask {rows : List Nat} {mask : W}
+    (covers : projectWord rows mask = ones) (r : Row) :
+    obs mask (pickRow rows r) = true := by
+  have eq := congrArg obs covers
+  rw [obs_projectWord, obs_ones] at eq
+  exact congrFun eq r
+
+lemma obs_mask {w mask : W} {r : Row} (cover : obs mask r = true) :
+    obs (w &&& mask) r = obs w r := by
+  change obs (word false w mask) r = obs w r
+  rw [obs_word]
+  simp [MonoFront64141.meetW, cover]
+
+lemma betterOn_project {rows : List Nat} {mask goal child a z : W}
+    (cover : projectWord rows mask = ones)
+    (target : projectWord rows goal = child)
+    (good : betterOn mask goal a z = true) :
+    Toward (obs child) (obs (projectWord rows z)) (obs (projectWord rows a)) := by
+  rw [obs_projectWord rows z, obs_projectWord rows a, ← target, obs_projectWord rows goal]
+  intro r h
+  have hMask := rows_in_mask cover r
+  have hBetter := better_sound good (pickRow rows r)
+  rw [obs_mask hMask, obs_mask hMask] at hBetter
+  exact hBetter h
+
+lemma projectWord_zero (rows : List Nat) : projectWord rows (0 : W) = 0 := by
+  apply obs_inj
+  rw [obs_projectWord, obs_zero]
+  rfl
+
+lemma projectWord_ones (rows : List Nat) : projectWord rows ones = ones := by
+  apply obs_inj
+  rw [obs_projectWord, obs_ones]
+  rfl
+
+structure DirectPool where
+  data : BoundPool
+  parent : W
+  mask : W
+  lifts : List (W × W)
+  deriving Inhabited
+
+def liftCheck (pool : DirectPool) (pair : W × W) : Bool :=
+  numAvail pool.data.bank pair.1 &&
+    better pool.data.target pair.1 (projectWord pool.data.rows pair.2)
+
+def validDirectPool (parent : W) (pool : DirectPool) : Bool :=
+  validPool parent pool.data && pool.parent == parent &&
+    projectWord pool.data.rows pool.mask == ones && pool.lifts.all (liftCheck pool)
+
+def chooseDirectRep (pool : DirectPool) (w : W) : Option W :=
+  if betterOn pool.mask pool.parent 0 w then some 0
+  else if betterOn pool.mask pool.parent ones w then some ones
+  else (pool.lifts.find? (fun p => betterOn pool.mask pool.parent p.2 w)).map Prod.fst
+
+private lemma chooseDirectRep_lift {pool : DirectPool} {w r : W}
+    (lifted : pool.lifts.all (liftCheck pool) = true)
+    (found : chooseDirectRep pool w = some r) :
+    ∃ lift : W, betterOn pool.mask pool.parent lift w = true ∧
+      numAvail pool.data.bank r = true ∧
+      better pool.data.target r (projectWord pool.data.rows lift) = true := by
+  by_cases h0 : betterOn pool.mask pool.parent 0 w = true
+  · rw [chooseDirectRep, ite_eq_left h0] at found
+    have eq := Option.some.inj found
+    subst r
+    exact ⟨0, h0, by simp [numAvail, constWord], by rw [projectWord_zero, better_self]⟩
+  · by_cases h1 : betterOn pool.mask pool.parent ones w = true
+    · rw [chooseDirectRep, ite_eq_right h0, ite_eq_left h1] at found
+      have eq := Option.some.inj found
+      subst r
+      exact ⟨ones, h1, by simp [numAvail, constWord], by rw [projectWord_ones, better_self]⟩
+    · rw [chooseDirectRep, ite_eq_right h0, ite_eq_right h1] at found
+      cases hp : pool.lifts.find? (fun p => betterOn pool.mask pool.parent p.2 w) with
+      | none => simp [hp] at found
+      | some pair =>
+        rw [hp] at found
+        have eq : pair.1 = r := Option.some.inj found
+        subst r
+        have checked := List.all_eq_true.mp lifted pair (List.mem_of_find?_eq_some hp)
+        simp only [liftCheck, Bool.and_eq_true] at checked
+        have hit : betterOn pool.mask pool.parent pair.2 w = true :=
+          List.find?_some (p := fun a : W × W => betterOn pool.mask pool.parent a.2 w) hp
+        exact ⟨pair.2, hit, checked.1, checked.2⟩
+
+lemma chooseDirectRep_sound {parent : W} {pool : DirectPool} {w r : W}
+    (valid : validDirectPool parent pool = true) (found : chooseDirectRep pool w = some r) :
+    better pool.data.target r (projectWord pool.data.rows w) = true ∧
+      numAvail pool.data.bank r = true := by
+  simp only [validDirectPool, Bool.and_eq_true, beq_iff_eq] at valid
+  obtain ⟨⟨⟨poolValid, parentEq⟩, covered⟩, lifted⟩ := valid
+  simp only [validPool, Bool.and_eq_true, beq_iff_eq] at poolValid
+  obtain ⟨⟨⟨_, target⟩, _⟩, _⟩ := poolValid
+  obtain ⟨lift, direct, avail, agrees⟩ := chooseDirectRep_lift lifted found
+  rw [parentEq] at direct
+  have h := betterOn_project covered target direct
+  exact ⟨better_complete (fun row hr => better_sound agrees row (h row hr)), avail⟩
+
+def directReps (pool : DirectPool) : List W → Option (List W)
+  | [] => some []
+  | w :: ws => do
+      let r ← chooseDirectRep pool w
+      let rs ← directReps pool ws
+      pure (r :: rs)
+
+lemma directReps_sound {parent : W} {pool : DirectPool} {ws reps : List W}
+    (valid : validDirectPool parent pool = true)
+    (found : directReps pool ws = some reps) :
+    repsCheck pool.data.rows pool.data.target pool.data.bank ws reps = true := by
+  induction ws generalizing reps with
+  | nil =>
+    simp [directReps] at found
+    subst reps
+    rfl
+  | cons w ws ih =>
+    cases h1 : chooseDirectRep pool w with
+    | none => simp [directReps, h1] at found
+    | some r =>
+      cases h2 : directReps pool ws with
+      | none => simp [directReps, h1, h2] at found
+      | some rs =>
+        simp [directReps, h1, h2] at found
+        subst reps
+        have hr := chooseDirectRep_sound valid h1
+        simp [repsCheck, hr.1, hr.2, ih h2]
+
+def directPoolCut (pool : DirectPool) (cap : Nat) (ws : List W) : Bool :=
+  match directReps pool ws with
+  | none => false
+  | some reps => decide (cap + pool.data.program.length < pool.data.lower + constCount reps)
+
+theorem directPoolCut_sound {parent : W} {pool : DirectPool} {cap : Nat} {ws : List W}
+    (valid : validDirectPool parent pool = true)
+    (lower : Lower pool.data.roots pool.data.target pool.data.lower)
+    (cut : directPoolCut pool cap ws = true)
+    {parentRoots t} (live : Live parent parentRoots t ws.toFinset) (nd : ws.Nodup)
+    (fits : t ≤ cap) : False := by
+  cases h : directReps pool ws with
+  | none => simp [directPoolCut, h] at cut
+  | some reps =>
+    have hlt : cap + pool.data.program.length < pool.data.lower + constCount reps := by
+      simpa [directPoolCut, h] using cut
+    have checked := directReps_sound valid h
+    simp only [validDirectPool, Bool.and_eq_true, beq_iff_eq] at valid
+    have poolValid := valid.1.1.1
+    simp only [validPool, Bool.and_eq_true, beq_iff_eq] at poolValid
+    obtain ⟨⟨⟨hlen, hgoal⟩, hnon⟩, hbank⟩ := poolValid
+    have ok : sliceCheck pool.data.rows parent pool.data.target pool.data.roots
+        pool.data.program ws reps (constCount reps) = true := by
+      unfold sliceCheck
+      rw [← hbank]
+      simp [hlen, hgoal, hnon, checked]
+    have bound := slice_bound_of_check ok lower live nd
+    omega
+
+end MonoDirect64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoDirect64141
+abbrev Judge := List W → Bool
+def Valid (T : W) (raw : List W) (k : Nat) (f : Judge) :=
+  ∀ ws, ws.Nodup → f ws=true → Dead T raw k ws
+def failPair (T : W) (pairs : List (Row × Row)) (ws : List W) :=
+  pairs.any fun (a,b) => counter T a b ws
+theorem failPair_sound {T raw k ps} : Valid T raw k (failPair T ps) := by
+  intro ws nd hit
+  obtain ⟨⟨a,b⟩,_,yes⟩ := List.any_eq_true.mp hit
+  exact counter_dead yes
+def widthTest (k : Nat) (ws : List W) := decide (k+1 < ws.length)
+theorem width_valid {T raw k} : Valid T raw k (widthTest k) := by
+  intro ws nd yes t ht h
+  have w := live_width h
+  rw [List.toFinset_card_of_nodup nd] at w
+  have too : k+1 < ws.length := of_decide_eq_true yes
+  omega
+theorem or_valid {T raw k f g} (hf : Valid T raw k f) (hg : Valid T raw k g) :
+    Valid T raw k (fun ws => f ws || g ws) := by
+  intro ws nd hit
+  rcases Bool.or_eq_true_iff.mp hit with h|h
+  · exact hf _ nd h
+  · exact hg _ nd h
+
+def rootCheck (raw : List W) (test : Judge) := raw.sublists.all test
+theorem root_lower {T raw L} (nd : raw.Nodup) (nz : T≠0) (no : T≠BitVec.allOnes 25)
+    {test : Judge} (check : rootCheck raw test=true) (good : Valid T raw L test) :
+    Lower raw T (L+1) := by
+  intro p bank reach last
+  by_contra! small
+  obtain ⟨j,hj,S,sub,live⟩ := reach_live reach last nz no
+  let ws := raw.filter (fun w => decide (w∈S))
+  have n : ws.Nodup := nd.filter _
+  have m : ws∈raw.sublists := List.mem_sublists.mpr List.filter_sublist
+  have eq : ws.toFinset=S := by
+    ext x
+    constructor
+    · intro hx; simpa [ws] using (List.mem_filter.mp (List.mem_toFinset.mp hx)).2
+    · intro hx; exact List.mem_toFinset.mpr (List.mem_filter.mpr ⟨List.mem_toFinset.mp (sub hx),by simp [hx]⟩)
+  exact good _ n (List.all_eq_true.mp check _ m) j (by omega) (eq ▸ live)
+
+def brute (T : W) (raw : List W) (ps : List (Row × Row)) : Nat → Judge
+  | 0 => baseOK T
+  | k+1 => fun ws => widthTest (k+1) ws || failPair T ps ws ||
+    nextOK T raw k ws (brute T raw ps k)
+theorem brute_valid (T : W) (raw : List W) (ps : List (Row × Row)) (k : Nat) : Valid T raw k (brute T raw ps k) := by
+  induction k with
+  | zero => exact fun _ _ hit => base_dead hit
+  | succ k ih =>
+    apply or_valid (or_valid width_valid failPair_sound)
+    exact fun _ nd ok => next_dead nd ok ih
+
+def poolValid {T raw k} (p : DirectPool) (h : validDirectPool T p=true)
+    (lb : Lower p.data.roots p.data.target p.data.lower) : Valid T raw k (directPoolCut p k) :=
+  fun _ nd cut _ le live => directPoolCut_sound h lb cut live nd le
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoDirect64141
+inductive MapTree (α : Type) where
+  | nil
+  | node (key : Nat) (v : α) (left right : MapTree α)
+  deriving Inhabited
+def MapTree.find? {α} (k : Nat) : MapTree α → Option α
+  | .nil => none
+  | .node c x l r => if k=c then some x else if k<c then l.find? k else r.find? k
+def MapTree.all {α} (p : α → Bool) : MapTree α → Bool
+  | .nil => true
+  | .node _ x l r => p x && l.all p && r.all p
+def MapTree.Every {α} (p : α → Prop) : MapTree α → Prop
+  | .nil => True
+  | .node _ x l r => p x ∧ l.Every p ∧ r.Every p
+theorem MapTree.map_valid {α} {l : MapTree α} {p : α → Bool} {q : α → Prop}
+    (eval : l.all p=true) (act : ∀ x, p x=true → q x) : l.Every q := by
+  induction l with
+  | nil => trivial
+  | node k x a b ha hb =>
+    simp only [all,Bool.and_eq_true] at eval
+    exact ⟨act _ eval.1.1,ha eval.1.2,hb eval.2⟩
+theorem MapTree.member {α p k} {t : MapTree α} {v} (h : t.Every p) (m : t.find? k=some v) : p v := by
+  induction t with
+  | nil => simp [find?] at m
+  | node c z a b ha hb =>
+    simp only [find?] at m
+    split at m
+    · obtain rfl:=Option.some.inj m; exact h.1
+    · split at m
+      · exact ha h.2.1 m
+      · exact hb h.2.2 m
+
+structure PlanNode where
+  ws : List W
+  pairs : List (Row × Row)
+  pools : List Nat
+  deriving Inhabited
+def stateHash (ws : List W) := ws.foldl (fun h w => h+(w.toNat+71)^3) 0
+def memberTest (tab : MapTree PlanNode) (ws : List W) :=
+  match tab.find? (stateHash ws) with
+  | none => false
+  | some n => decide (ws.toFinset=n.ws.toFinset)
+def Consistent (T : W) (raw : List W) (k : Nat) (tab : MapTree PlanNode) :=
+  tab.Every fun n => Dead T raw k n.ws
+theorem table_valid {T raw k tab} (cover : Consistent T raw k tab) : Valid T raw k (memberTest tab) := by
+  intro ws nd hit
+  unfold memberTest at hit
+  split at hit
+  · contradiction
+  next node e =>
+    have same := of_decide_eq_true hit
+    intro t le run
+    exact MapTree.member cover e t le (same ▸ run)
+
+structure Annotated where
+  item : DirectPool
+  low : Lower item.data.roots item.data.target item.data.lower
+
+def poolDBValid (T : W) (db : MapTree Annotated) := db.Every fun p => validDirectPool T p.item=true
+def usePool (db : MapTree Annotated) (cap : Nat) (id : Nat) (ws : List W) :=
+  match db.find? id with | none => false | some p => directPoolCut p.item cap ws
+theorem usePool_valid {T raw k db id} (ok : poolDBValid T db) : Valid T raw k (usePool db k id) := by
+  intro ws nd hit
+  unfold usePool at hit
+  split at hit
+  · contradiction
+  next p e =>
+    have v : validDirectPool T p.item=true := MapTree.member (p:=fun q : Annotated => validDirectPool T q.item=true) ok e
+    exact poolValid p.item v p.low _ nd hit
+def known (db : MapTree Annotated) (T : W) (k : Nat) (next : Judge) (node : PlanNode) (ws : List W) :=
+  failPair T node.pairs ws || next ws || node.pools.any (fun i => usePool db k i ws)
+theorem known_valid {T raw k next db} (np : Valid T raw k next) (ok : poolDBValid T db) (node) :
+    Valid T raw k (known db T k next node) := by
+  apply or_valid (or_valid failPair_sound np)
+  intro ws nd hit
+  obtain ⟨i,_,cut⟩ := List.any_eq_true.mp hit
+  exact usePool_valid ok _ nd cut
+
+def stepTest (db : MapTree Annotated) (T : W) (raw : List W) (k : Nat) (next : Judge) (node : PlanNode) :=
+  decide node.ws.Nodup && nextOK T raw k node.ws (known db T k next node)
+theorem level_sound {T raw k db next tab} (n : Valid T raw k next) (p : poolDBValid T db)
+    (h : tab.all (stepTest db T raw k next)=true) : Consistent T raw (k+1) tab := by
+  apply MapTree.map_valid h
+  intro node yes
+  simp only [stepTest,Bool.and_eq_true,decide_eq_true_eq] at yes
+  exact next_dead yes.1 yes.2 (known_valid n p node)
+end MonoFront64141
+
+namespace MonoAuto64141
+
+open MonoContract64141 MonoSlice64141 MonoDirect64141
+open MonoFront64141 (W obs word obs_word Live Fresh stock better better_sound obs_inj Dead)
+
+def rowPermCheck (rows : List Nat) : Bool :=
+  rows.length == 25 && (List.finRange 25).all (fun r => rows.contains r.val)
+
+lemma pickRow_surj {rows : List Nat} (ok : rowPermCheck rows = true) :
+    Function.Surjective (pickRow rows) := by
+  simp only [rowPermCheck, Bool.and_eq_true, beq_iff_eq] at ok
+  intro r
+  have hc := List.all_eq_true.mp ok.2 r (by simp)
+  have hm : r.val ∈ rows := by simpa using hc
+  obtain ⟨i, h, got⟩ := List.mem_iff_getElem.mp hm
+  have hi : i < 25 := ok.1 ▸ h
+  refine ⟨⟨i,hi⟩, Fin.ext ?_⟩
+  change rows.getD i 0 % 25 = r.val
+  rw [List.getD_eq_getElem?_getD, getElem?_pos rows i h, Option.getD_some, got,
+    Nat.mod_eq_of_lt r.isLt]
+
+lemma projectWord_injective {rows : List Nat} (surj : Function.Surjective (pickRow rows)) :
+    Function.Injective (projectWord rows) := by
+  intro a b eq
+  apply obs_inj
+  funext r
+  obtain ⟨i, hi⟩ := surj r
+  have same := congrArg obs eq
+  rw [obs_projectWord, obs_projectWord] at same
+  have at_i := congrFun same i
+  simpa [restrictW, hi] using at_i
+
+lemma projectWord_comb (rows : List Nat) (op : Bool) (a b : W) :
+    projectWord rows (word op a b) = word op (projectWord rows a) (projectWord rows b) := by
+  apply obs_inj
+  rw [obs_projectWord, obs_word, obs_word, obs_projectWord, obs_projectWord]
+  cases op <;> rfl
+
+lemma better_projectWord_iff {rows : List Nat} (surj : Function.Surjective (pickRow rows))
+    {T a z : W} :
+    better (projectWord rows T) (projectWord rows a) (projectWord rows z) = true ↔
+      better T a z = true := by
+  constructor
+  · intro good
+    apply better_complete
+    intro r eq
+    obtain ⟨i, hi⟩ := surj r
+    have h := better_sound good
+    rw [obs_projectWord, obs_projectWord, obs_projectWord] at h
+    exact (by simpa [restrictW, hi] using h i (by simpa [restrictW, hi] using eq))
+  · intro good
+    apply better_complete
+    rw [obs_projectWord, obs_projectWord, obs_projectWord]
+    intro i eq
+    exact better_sound good (pickRow rows i) eq
+
+lemma projectWord_stock (rows : List Nat) (roots av : Finset W) :
+    (stock roots av).image (projectWord rows) =
+      stock (roots.image (projectWord rows)) (av.image (projectWord rows)) := by
+  simp only [stock, Finset.image_insert, Finset.image_union]
+  rw [projectWord_zero]
+  change insert (0 : W) (insert (projectWord rows ones) _) = insert (0 : W) (insert ones _)
+  rw [projectWord_ones]
+
+lemma fresh_projectWord {rows : List Nat} (surj : Function.Surjective (pickRow rows))
+    {T roots av z} (fresh : Fresh T roots av z) :
+    Fresh (projectWord rows T) (roots.image (projectWord rows))
+      (av.image (projectWord rows)) (projectWord rows z) := by
+  intro u hm
+  rw [← projectWord_stock] at hm
+  obtain ⟨x, hx, rfl⟩ := Finset.mem_image.mp hm
+  have bad := fresh x hx
+  cases hb : better (projectWord rows T) (projectWord rows x) (projectWord rows z)
+  · rfl
+  · have ht := (better_projectWord_iff surj).mp hb
+    rw [bad] at ht
+    contradiction
+
+theorem live_projectWord {rows : List Nat} (surj : Function.Surjective (pickRow rows))
+    {T roots t S} (live : Live T roots t S) :
+    Live (projectWord rows T) (roots.image (projectWord rows)) t (S.image (projectWord rows)) := by
+  induction live with
+  | done => simpa using Live.done (T:=projectWord rows T) (roots:=roots.image (projectWord rows))
+  | @join s rest a b op ne fresh tail ih =>
+    have separated : projectWord rows a ≠ projectWord rows b :=
+      fun e => ne (projectWord_injective surj e)
+    have hf := fresh_projectWord surj fresh
+    simp only [Finset.image_insert, projectWord_comb] at hf ih ⊢
+    exact Live.join separated hf ih
+
+lemma toFinset_map (e : W → W) (ws : List W) :
+    (ws.map e).toFinset = ws.toFinset.image e := by
+  ext x
+  simp [Finset.mem_image, List.mem_map]
+
+def autValid (T : W) (raw : List W) (rows : List Nat) (e : W → W) : Bool :=
+  rowPermCheck rows && e T == T && decide ((raw.map e).toFinset = raw.toFinset)
+
+theorem dead_pullback {T : W} {raw : List W} {rows : List Nat} {e : W → W}
+    (sem : ∀ w, e w = projectWord rows w)
+    (valid : autValid T raw rows e = true) {cap : Nat} {ws : List W}
+    (dead : Dead T raw cap (ws.map e)) :
+    Dead T raw cap ws := by
+  simp only [autValid, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at valid
+  obtain ⟨⟨permutation, tFix⟩, rawFix⟩ := valid
+  intro t ht live
+  have mapped := live_projectWord (pickRow_surj permutation) live
+  have eqFun : e = projectWord rows := funext sem
+  rw [← eqFun, tFix, ← toFinset_map, rawFix, ← toFinset_map] at mapped
+  exact dead t ht mapped
+
+structure ShiftBlock where
+  mask : W
+  left : Bool
+  amount : Nat
+
+def blockWord (b : ShiftBlock) (w : W) : W :=
+  (if b.left then w <<< b.amount else w >>> b.amount) &&& b.mask
+
+def renameBlocks (blocks : List ShiftBlock) (w : W) : W :=
+  match blocks with
+  | [] => 0
+  | b :: bs => blockWord b w ||| renameBlocks bs w
+
+def blockSource (b : ShiftBlock) (i : Nat) : Option Nat :=
+  if b.mask.getLsbD i then
+    if b.left then
+      if b.amount ≤ i then some (i - b.amount) else none
+    else some (b.amount + i)
+  else none
+
+def blockGoodAt (r src : Nat) (b : ShiftBlock) : Bool :=
+  match blockSource b r with
+  | none => true
+  | some i => i == src
+
+def blockHasAt (r : Nat) (b : ShiftBlock) : Bool := (blockSource b r).isSome
+
+def blocksValid (rows : List Nat) (blocks : List ShiftBlock) : Bool :=
+  (List.finRange 25).all (fun r =>
+    blocks.any (blockHasAt r.val) && blocks.all (blockGoodAt r.val (pickRow rows r).val))
+
+lemma blockBit (b : ShiftBlock) (w : W) (r : Row) :
+    (blockWord b w).getLsbD r.val = ((blockSource b r.val).map w.getLsbD).getD false := by
+  cases hm : b.mask.getLsbD r.val
+  · simp only [blockWord, blockSource, BitVec.getLsbD_and, hm, Bool.and_false,
+      Bool.false_eq_true, ite_false, Option.map_none, Option.getD_none]
+  · cases hl : b.left
+    · simp only [blockWord, blockSource, BitVec.getLsbD_and, hm, Bool.and_true, hl,
+        Bool.false_eq_true, ite_false, ite_true, BitVec.getLsbD_ushiftRight,
+        Option.map_some, Option.getD_some]
+    · by_cases h : b.amount ≤ r.val
+      · have hn : ¬r.val < b.amount := by omega
+        simp only [blockWord, blockSource, BitVec.getLsbD_and, hm, Bool.and_true, hl,
+          ite_true, ite_eq_left h, BitVec.getLsbD_shiftLeft, r.isLt, hn, decide_true,
+          decide_false, Bool.not_false, Bool.true_and, Option.map_some, Option.getD_some]
+      · have hn : r.val < b.amount := by omega
+        simp only [blockWord, blockSource, BitVec.getLsbD_and, hm, Bool.and_true, hl,
+          ite_true, ite_eq_right h, BitVec.getLsbD_shiftLeft, r.isLt, hn, decide_true,
+          Bool.not_true, Bool.true_and, Bool.false_and, Option.map_none, Option.getD_none]
+
+lemma blocksBit (blocks : List ShiftBlock) (w : W) (r : Row) (src : Nat)
+    (good : blocks.all (blockGoodAt r.val src) = true) :
+    (renameBlocks blocks w).getLsbD r.val =
+      (blocks.any (blockHasAt r.val) && w.getLsbD src) := by
+  induction blocks with
+  | nil => simp [renameBlocks]
+  | cons b bs ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at good
+    simp only [renameBlocks, BitVec.getLsbD_or, List.any_cons]
+    rw [blockBit, ih good.2]
+    cases h : blockSource b r.val with
+    | none => simp [blockHasAt, h]
+    | some i =>
+      have eq : i = src := by
+        simpa [blockGoodAt, h] using good.1
+      subst i
+      cases hw : w.getLsbD src <;> simp [blockHasAt, h, hw]
+
+theorem renameBlocks_eq_projectWord {rows : List Nat} {blocks : List ShiftBlock}
+    (valid : blocksValid rows blocks = true) (w : W) :
+    renameBlocks blocks w = projectWord rows w := by
+  apply obs_inj
+  funext r
+  have h := List.all_eq_true.mp valid r (by simp)
+  simp only [Bool.and_eq_true] at h
+  have bits := blocksBit blocks w r (pickRow rows r).val h.2
+  rw [obs_projectWord]
+  change (renameBlocks blocks w).getLsbD r.val = w.getLsbD (pickRow rows r).val
+  simpa [h.1] using bits
+
+theorem dead_blocks {T : W} {raw : List W} {rows : List Nat} {blocks : List ShiftBlock}
+    (validBlocks : blocksValid rows blocks = true)
+    (valid : autValid T raw rows (renameBlocks blocks) = true)
+    {cap : Nat} {ws : List W} (dead : Dead T raw cap (ws.map (renameBlocks blocks))) :
+    Dead T raw cap ws :=
+  dead_pullback (renameBlocks_eq_projectWord validBlocks) valid dead
+
+end MonoAuto64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoDirect64141 MonoAuto64141
+structure Anchor where
+  rows : List Nat
+  mask : W
+  child : W
+  roots : List W
+  lifts : List W
+  L : Nat
+  low : Lower roots child L
+
+def codes (width : Nat) : Nat → Nat → List Nat
+  | 0,_ => []
+  | n+1,v => (v % 2^width) :: codes width n (v / 2^width)
+def decodeProg (n p : Nat) : Prefix :=
+  (codes 11 n p).map fun z => (z%2==1,z/2%32,z/64)
+def makePool (T : W) (a : Anchor) (n p : Nat) : Annotated :=
+  let g := decodeProg n p
+  let bank := prefixBank a.roots g
+  ⟨⟨⟨a.rows,a.child,a.roots,g,bank,a.L⟩,T,a.mask,bank.zip (prefixBank a.lifts g)⟩,a.low⟩
+structure Action (T : W) (raw : List W) where
+  rows : List Nat
+  blocks : List ShiftBlock
+  checked : blocksValid rows blocks=true
+  fixes : autValid T raw rows (renameBlocks blocks)=true
+def symJudge {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (ws : List W) :=
+  memberTest tab ws || acts.any (fun a => memberTest tab (ws.map (renameBlocks a.blocks)))
+theorem symValid {T raw k} {acts : List (Action T raw)} {tab} (cons : Consistent T raw k tab) :
+    Valid T raw k (symJudge acts tab) := by
+  apply or_valid (table_valid cons)
+  intro ws nd hit
+  obtain ⟨act,_,h⟩ := List.any_eq_true.mp hit
+  apply dead_blocks act.checked act.fixes
+  unfold memberTest at h
+  split at h
+  · contradiction
+  next node e =>
+    have same := of_decide_eq_true h
+    intro t le live
+    exact MapTree.member (p:=fun n : PlanNode => Dead T raw k n.ws) cons e t le (same ▸ live)
+def decodePairs (pairs : List (Row × Row)) (v : Nat) :=
+  (pairs.zipIdx.filter (fun p => v.testBit p.2)).map Prod.fst
+theorem root_plan {T raw k} {acts : List (Action T raw)} {tab db} (n : Consistent T raw k tab) (p : poolDBValid T db)
+    (node : PlanNode) (nd : raw.Nodup) (nz : T≠0) (no : T≠BitVec.allOnes 25)
+    (check : rootCheck raw (fun ws => widthTest k ws || known db T k (symJudge acts tab) node ws)=true) :
+    Lower raw T (k+1) :=
+  root_lower nd nz no check (or_valid width_valid (known_valid (symValid n) p node))
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoAuto64141 MonoDirect64141 MonoSlice64141
+def children (T : W) (raw : List W) (k : Nat) (ws : List W) : List (List W) :=
+  (pairs ws).flatMap fun (a,b,r) =>
+    [false,true].flatMap fun op =>
+      let w := word op a b
+      if canGate T raw ws w then
+        ((keepChoices a b r).filter (fun l => decide (l.length ≤ k))).map (w :: ·)
+      else []
+theorem next_of_children {T raw k ws f} (notOut : !(ws.contains T)=true)
+    (h : (children T raw k ws).all f=true) : nextOK T raw k ws f=true := by
+  unfold nextOK
+  rw [Bool.and_eq_true]
+  refine ⟨notOut,List.all_eq_true.mpr ?_⟩
+  rintro ⟨a,b,rest⟩ hp
+  apply List.all_eq_true.mpr
+  intro op ho
+  by_cases ok : canGate T raw ws (word op a b)=true
+  · simp only [ok,Bool.not_true,Bool.false_or]
+    apply List.all_eq_true.mpr
+    intro kept hk
+    by_cases fits : kept.length ≤ k
+    · apply Bool.or_eq_true_iff.mpr; right
+      apply List.all_eq_true.mp h
+      unfold children
+      exact List.mem_flatMap.mpr ⟨_,hp,List.mem_flatMap.mpr ⟨_,ho,by
+        simp only [ok,ite_true,List.mem_map,List.mem_filter]
+        exact ⟨_,⟨hk,decide_eq_true fits⟩,rfl⟩⟩⟩
+    · simp [show k+1 < kept.length+1 by omega]
+  · simp [Bool.eq_false_iff.mpr ok]
+
+theorem member_dead {T raw k tab ws} (c : Consistent T raw k tab)
+    (hit : memberTest tab ws=true) : Dead T raw k ws := by
+  unfold memberTest at hit
+  split at hit
+  · contradiction
+  next n e =>
+    have same:=of_decide_eq_true hit
+    intro t le live
+    exact MapTree.member (p:=fun z : PlanNode => Dead T raw k z.ws) c e t le (same ▸ live)
+def oneAct {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (s : Nat) (ws : List W) :=
+  match s with
+  | 0 => memberTest tab ws
+  | i+1 => match acts[i]? with
+    | none => false
+    | some a => memberTest tab (ws.map (renameBlocks a.blocks))
+theorem oneAct_valid {T raw k} {acts : List (Action T raw)} {tab s}
+    (c : Consistent T raw k tab) : Valid T raw k (oneAct acts tab s) := by
+  intro ws nd hit
+  cases s with
+  | zero => exact member_dead c hit
+  | succ i =>
+    simp only [oneAct] at hit
+    split at hit
+    · contradiction
+    next a h => exact dead_blocks a.checked a.fixes (member_dead c hit)
+def reason {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (db : MapTree Annotated)
+    (k c : Nat) (ws : List W) : Bool :=
+  if c < 625 then counter T ⟨c/25%25,Nat.mod_lt _ (by decide)⟩ ⟨c%25,Nat.mod_lt _ (by decide)⟩ ws
+  else if c<640 then oneAct acts tab (c-625) ws
+  else usePool db k (c-640) ws
+theorem reason_valid {T raw k} {acts : List (Action T raw)} {tab db}
+    (ct : Consistent T raw k tab) (pd : poolDBValid T db) (c) :
+    Valid T raw k (reason acts tab db k c) := by
+  unfold reason
+  by_cases hc : c < 625
+  · simp only [hc,ite_true]
+    exact fun _ _ yes => counter_dead yes
+  · simp only [hc,ite_false]
+    by_cases ha : c < 640
+    · simpa only [ha,ite_true] using (oneAct_valid (acts:=acts) (s:=c-625) ct)
+    · simpa only [ha,ite_false] using (usePool_valid (raw:=raw) (k:=k) (id:=c-640) pd)
+
+def replay (f : Nat → List W → Bool) (reasons : List Nat) (base : Nat) : List (List W) → Nat → Bool
+  | [],_ => true
+  | ws :: tail,hints =>
+    f (reasons.getD (hints % base) 0) ws && replay f reasons base tail (hints / base)
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+theorem single_member {α : Type} {ws : List α} {w : α} {r : List α} (h : (w,r)∈singles ws) : w∈ws := by
+  induction ws generalizing r with
+  | nil => simp [singles] at h
+  | cons x xs ih =>
+    simp only [singles,List.mem_cons,List.mem_map] at h
+    rcases h with eq|⟨⟨b,rs⟩,hm,eq⟩
+    · cases eq; simp
+    · cases eq; exact List.mem_cons_of_mem _ (ih hm)
+theorem pair_members {α : Type} {ws : List α} {a b : α} {r : List α}
+    (h : (a,b,r)∈pairs ws) : a∈ws ∧ b∈ws := by
+  induction ws generalizing r with
+  | nil => simp [pairs] at h
+  | cons w ws ih =>
+    simp only [pairs,List.mem_append,List.mem_map] at h
+    rcases h with ⟨⟨y,s⟩,hm,eq⟩|⟨⟨x,y,s⟩,hm,eq⟩
+    · cases eq; exact ⟨List.mem_cons_self,List.mem_cons_of_mem _ (single_member hm)⟩
+    · cases eq; have e:=ih hm; exact ⟨List.mem_cons_of_mem _ e.1,List.mem_cons_of_mem _ e.2⟩
+def gateBucket (z : W) := (z.toNat ^^^ (z.toNat >>> 7) ^^^ (z.toNat >>> 16))%64
+def quickGate (T : W) (raw ws : List W) (exceptions : Nat) (a b z : W) :=
+  !(better T 0 z || better T (BitVec.allOnes 25) z || better T a z || better T b z) &&
+    (!exceptions.testBit (gateBucket z) || canGate T raw ws z)
+theorem quickGate_yes {T raw ws a b z e} (ha : a∈ws) (hb : b∈ws)
+    (ok : canGate T raw ws z=true) : quickGate T raw ws e a b z=true := by
+  have seen : ∀ w∈(0::BitVec.allOnes 25::raw++ws), better T w z=false := by
+    have off : ((0::BitVec.allOnes 25::raw++ws).any (fun u => better T u z))=false := by
+      simpa only [canGate,Bool.not_eq_true'] using ok
+    intro w hw
+    exact Bool.eq_false_iff.mpr (List.any_eq_false.mp off w hw)
+  simp only [quickGate,seen _ (List.mem_cons_self),seen _ (List.mem_cons_of_mem _ List.mem_cons_self),
+    seen a (by simp [ha]),seen b (by simp [hb]),ok,Bool.or_false,Bool.false_or,Bool.not_false,
+    Bool.or_true,Bool.and_self]
+def quickChildren (T : W) (raw : List W) (k : Nat) (ws : List W) (exceptions : Nat) : List (List W) :=
+  (pairs ws).flatMap fun (a,b,r) =>
+    [false,true].flatMap fun op =>
+      let w := word op a b
+      if quickGate T raw ws exceptions a b w then
+        ((keepChoices a b r).filter (fun l => decide (l.length ≤ k))).map (w :: ·)
+      else []
+theorem children_under {T raw k ws e} : ∀ s∈children T raw k ws, s∈quickChildren T raw k ws e := by
+  intro s hs
+  obtain ⟨⟨a,b,r⟩,hab,sub⟩:=List.mem_flatMap.mp hs
+  obtain ⟨op,hop,hit⟩:=List.mem_flatMap.mp sub
+  apply List.mem_flatMap.mpr
+  refine ⟨(a,b,r),hab,List.mem_flatMap.mpr ⟨op,hop,?_⟩⟩
+  by_cases go : canGate T raw ws (word op a b)=true
+  · have good:=quickGate_yes (e:=e) (pair_members hab).1 (pair_members hab).2 go
+    simpa only [good,ite_true] using (by simpa only [go,ite_true] using hit :
+      s∈((keepChoices a b r).filter (fun l => decide (l.length ≤ k))).map (word op a b :: ·))
+  · simp [go] at hit
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+def fastRoutedTest {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (db : MapTree Annotated)
+    (k : Nat) (node : PlanNode) (exceptions base hints : Nat) :=
+  let rest := (quickChildren T raw k node.ws exceptions).filter fun s => !(failPair T node.pairs s)
+  decide node.ws.Nodup && !(node.ws.contains T) && replay (reason acts tab db k) node.pools base rest hints
+
+theorem fastRoutedDead {T raw k} {acts : List (Action T raw)} {tab db node e b h}
+    (ct : Consistent T raw k tab) (pd : poolDBValid T db)
+    (ok : fastRoutedTest acts tab db k node e b h=true) : Dead T raw (k+1) node.ws := by
+  simp only [fastRoutedTest,Bool.and_eq_true,decide_eq_true_eq] at ok
+  let f := reason acts tab db k
+  let sub := fun ws => node.pools.any (fun c => f c ws) || f 0 ws
+  let check := fun ws => failPair T node.pairs ws || sub ws
+  apply next_dead (check:=check) ok.1.1 (next_of_children ok.1.2 ?_)
+  · apply or_valid failPair_sound
+    intro s nd yes
+    rcases Bool.or_eq_true_iff.mp yes with hit|hit
+    · obtain ⟨c,_,hc⟩ := List.any_eq_true.mp hit
+      exact reason_valid ct pd c _ nd hc
+    · exact reason_valid ct pd 0 _ nd hit
+  · apply List.all_eq_true.mpr
+    intro s hs
+    unfold check
+    by_cases cut : failPair T node.pairs s=true
+    · simp [cut]
+    apply Bool.or_eq_true_iff.mpr; right
+    have hr : s ∈ (quickChildren T raw k node.ws e).filter (fun w => !(failPair T node.pairs w)) := List.mem_filter.mpr ⟨children_under s hs,by simp [cut]⟩
+    have pick {qs : List (List W)} {u} (v : replay f node.pools b qs u=true) :
+        ∀ s∈qs, sub s=true := by
+      induction qs generalizing u with
+      | nil => simp
+      | cons w q ih =>
+        simp only [replay,Bool.and_eq_true] at v
+        intro x hx
+        rcases List.mem_cons.mp hx with rfl|hm
+        · unfold sub
+          rw [List.getD_eq_getElem?_getD] at v
+          cases he : node.pools[u%b]? with
+          | none =>
+            rw [he] at v
+            exact Bool.or_eq_true_iff.mpr (Or.inr v.1)
+          | some c =>
+            rw [he] at v
+            exact Bool.or_eq_true_iff.mpr (Or.inl (List.any_eq_true.mpr ⟨c,List.mem_of_getElem? he,v.1⟩))
+        · exact ih v.2 _ hm
+    exact pick ok.2 _ hr
+
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+
+def rowBits {α : Type} (rows : List α) (f : α → Bool) : Nat :=
+  rows.foldr (fun r acc => (acc <<< 1) ||| (if f r then 1 else 0)) 0
+theorem rowBits_at {α : Type} (rs : List α) (f : α → Bool) (i : Nat) :
+    (rowBits rs f).testBit i = if h : i < rs.length then f rs[i] else false := by
+  induction rs generalizing i with
+  | nil => simp [rowBits]
+  | cons r rs ih =>
+    cases i with
+    | zero =>
+      simp only [rowBits,List.foldr_cons,Nat.testBit_or,Nat.testBit_shiftLeft,
+        Nat.not_le.2 Nat.zero_lt_one,decide_false,Bool.false_and,Bool.false_or,
+        List.length_cons,Nat.zero_lt_succ,dite_true,List.getElem_cons_zero]
+      cases f r <;> simp
+    | succ i =>
+      simp only [rowBits,List.foldr_cons,Nat.testBit_or,Nat.testBit_shiftLeft,
+        Nat.succ_le_succ (Nat.zero_le i),decide_true,Bool.true_and,Nat.add_sub_cancel,
+        List.length_cons,Nat.succ_lt_succ_iff,List.getElem_cons_succ]
+      have h : (if f r = true then 1 else 0).testBit (i+1)=false := by
+        cases f r <;> simp [Nat.testBit_succ]
+      rw [h,Bool.or_false]; exact ih i
+abbrev Marked := W × Nat × Nat
+def mark (ps : List (Row × Row)) (w : W) : Marked :=
+  (w,rowBits ps (fun a => obs w a.1),rowBits ps (fun a => !obs w a.2))
+def markedGate (o : Bool) (a b : Marked) : Marked :=
+  (word o a.1 b.1, if o then a.2.1 ||| b.2.1 else a.2.1 &&& b.2.1,
+      if o then a.2.2 &&& b.2.2 else a.2.2 ||| b.2.2)
+theorem markedGate_eq (ps : List (Row × Row)) (o : Bool) (a b : W) :
+    markedGate o (mark ps a) (mark ps b)=mark ps (word o a b) := by
+  refine Prod.ext ?_ ?_
+  · rfl
+  apply Prod.ext <;> apply Nat.eq_of_testBit_eq <;> intro i <;>
+    cases o <;> by_cases h : i < ps.length <;>
+    simp [markedGate,mark,Nat.testBit_and,Nat.testBit_or,rowBits_at,h,obs_word,meetW,Bool.not_and,Bool.not_or]
+
+def hits (a : Marked) : Nat := a.2.1 &&& a.2.2
+def hitUnion (ws : List Marked) : Nat := ws.foldr (fun a b => hits a ||| b) 0
+theorem hitUnion_at (ps : List (Row × Row)) (ws : List W) (i : Nat) :
+    (hitUnion (ws.map (mark ps))).testBit i = if h : i<ps.length then
+      ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2) else false := by
+  induction ws with
+  | nil => simp [hitUnion]
+  | cons w ws ih =>
+    simp only [List.map_cons,hitUnion,List.foldr_cons,Nat.testBit_or,hits,mark,Nat.testBit_and,rowBits_at,
+      List.any_cons]
+    change (_ || (hitUnion (ws.map (mark ps))).testBit i)=_
+    rw [ih]
+    split <;> simp
+def essentialPairs (T : W) (ps : List (Row × Row)) :=
+  rowBits ps (fun a => obs T a.1 && !obs T a.2)
+theorem hitUnion_eq (T : W) (ps : List (Row × Row)) (ws : List W) :
+    ((essentialPairs T ps &&& hitUnion (ws.map (mark ps))) == essentialPairs T ps) =
+       !(failPair T ps ws) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [beq_iff_eq,Bool.not_eq_true',failPair,List.any_eq_false]
+  constructor
+  · intro eq pair mem
+    obtain ⟨i,bound,he⟩ := List.mem_iff_getElem.mp mem
+    subst pair
+    have bit:=congrArg (fun h : Nat => h.testBit i) eq
+    simp only [Nat.testBit_and,essentialPairs,rowBits_at,hitUnion_at,bound,dite_true] at bit
+    simp only [counter]
+    generalize obs T ps[i].1=x at *
+    generalize obs T ps[i].2=y at *
+    generalize ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2)=z at *
+    cases x <;> cases y <;> cases z <;> simp_all
+  · intro all
+    apply Nat.eq_of_testBit_eq;intro i
+    simp only [Nat.testBit_and,essentialPairs,rowBits_at,hitUnion_at]
+    split
+    next h =>
+      have e:=all ps[i] (List.getElem_mem h)
+      simp only [counter] at e
+      generalize obs T ps[i].1=x at *
+      generalize obs T ps[i].2=y at *
+      generalize ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2)=z at *
+      cases x <;> cases y <;> cases z <;> simp_all
+    · rfl
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+
+theorem singles_map_cov {α β : Type} (f : α → β) (ws : List α) :
+    singles (ws.map f) = (singles ws).map (fun (a,r) => (f a,r.map f)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.map_cons,singles,ih,List.map_map]
+    rfl
+theorem pairs_map_cov {α β : Type} (f : α → β) (ws : List α) :
+    pairs (ws.map f) = (pairs ws).map (fun (a,b,r) => (f a,f b,r.map f)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.map_cons,pairs,ih,singles_map_cov,List.map_map,List.map_append]
+    rfl
+def markedChoices (a b : Marked) (r : List Marked) := [r,a::r,b::r,a::b::r]
+theorem markedChoices_eq (ps : List (Row × Row)) (a b : W) (r : List W) :
+    markedChoices (mark ps a) (mark ps b) (r.map (mark ps)) =
+    (keepChoices a b r).map (List.map (mark ps)) := by rfl
+def covChildren (T : W) (raw : List W) (k : Nat) (ws : List W) (ps : List (Row × Row))
+    (exceptions : Nat) : List (List W) :=
+  let required := essentialPairs T ps
+  (pairs (ws.map (mark ps))).flatMap fun (a,b,r) =>
+    [false,true].flatMap fun op =>
+      let z := markedGate op a b
+      if quickGate T raw ws exceptions a.1 b.1 z.1 then
+        ((markedChoices a b r).filter (fun l => decide (l.length ≤ k) &&
+          ((required &&& (hits z ||| hitUnion l)) == required))).map
+            (fun l => z.1 :: l.map Prod.fst)
+      else []
+theorem flat_cov_congr {α β : Type} {xs : List α} {f g : α → List β}
+    (h : ∀ x ∈ xs, f x=g x) : xs.flatMap f=xs.flatMap g := by
+  induction xs with
+  | nil => rfl
+  | cons w ws ih => simp only [List.flatMap_cons]; rw [h w List.mem_cons_self,ih (fun a ha => h a (List.mem_cons_of_mem _ ha))]
+theorem markFirst_cov (ps : List (Row × Row)) (w : W) : (mark ps w).1=w := rfl
+theorem covChildren_eq (T raw k ws ps ex) : covChildren T raw k ws ps ex =
+    (quickChildren T raw k ws ex).filter (fun s => !(failPair T ps s)) := by
+  unfold covChildren quickChildren
+  rw [pairs_map_cov]
+  simp only [List.flatMap_map,List.filter_flatMap]
+  apply flat_cov_congr
+  intro ⟨a,b,r⟩ _
+  simp only [Function.comp_apply,List.filter_flatMap]
+  apply flat_cov_congr
+  intro op _
+  rw [markedGate_eq]
+  simp only [markFirst_cov]
+  by_cases good : quickGate T raw ws ex a b (word op a b)=true
+  · simp only [good,ite_true]
+    change (((markedChoices (mark ps a) (mark ps b) (r.map (mark ps))).filter _).map _)=_
+    rw [markedChoices_eq]
+    simp only [List.filter_map,List.map_map,List.filter_filter]
+    simp only [Function.comp_apply,List.length_map,List.map_map]
+    congr 1
+    · funext l
+      simp [Function.comp_def,List.map_map,mark]
+    · congr 1
+      funext l
+      simp only [Function.comp_apply,List.length_map]
+      have eq:=hitUnion_eq T ps (word op a b::l)
+      change ((_ &&& (hits (mark ps (word op a b)) ||| hitUnion (l.map (mark ps)))) == _)=_ at eq
+      rw [eq,Bool.and_comm]
+  · simp [good]
+def covRoutedTest {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (db : MapTree Annotated)
+    (k : Nat) (node : PlanNode) (exceptions base hints : Nat) :=
+  let rest := covChildren T raw k node.ws node.pairs exceptions
+  decide node.ws.Nodup && !(node.ws.contains T) && replay (reason acts tab db k) node.pools base rest hints
+theorem covRoutedDead {T raw k} {acts : List (Action T raw)} {tab db node e b h}
+    (ct : Consistent T raw k tab) (pd : poolDBValid T db)
+    (ok : covRoutedTest acts tab db k node e b h=true) : Dead T raw (k+1) node.ws := by
+  apply fastRoutedDead ct pd (e:=e) (b:=b) (h:=h)
+  simpa only [covRoutedTest,covChildren_eq,fastRoutedTest] using ok
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoDirect64141
+
+abbrev PairDecoder := Nat → List (Row × Row)
+
+def packTake (width v : Nat) : Nat := v % (2^width)
+def packDrop (width v : Nat) : Nat := v / (2^width)
+
+def planRead (words : Array W) (pairs : PairDecoder) (wb pb ib v : Nat) : PlanNode × Nat :=
+  let nw := packTake 4 v
+  let v := packDrop 4 v
+  let ids := codes wb nw v
+  let v := packDrop (wb*nw) v
+  let hits := pairs (packTake pb v)
+  let v := packDrop pb v
+  let ni := packTake 5 v
+  let v := packDrop 5 v
+  let pools := codes ib ni v
+  (⟨ids.map (fun i => words[i]?.getD 0),hits,pools⟩, packDrop (ib*ni) v)
+
+def emptyAnchor : Anchor :=
+  ⟨[],0,0,[],[],0,fun p _ _ _ => Nat.zero_le p⟩
+
+def poolRead (T : W) (anchors : Array Anchor) (ab v : Nat) : Annotated × Nat :=
+  let a := anchors[packTake ab v]?.getD emptyAnchor
+  let v := packDrop ab v
+  let n := packTake 3 v
+  let v := packDrop 3 v
+  let p := packTake (11*n) v
+  (makePool T a n p,packDrop (11*n) v)
+
+def indexedBalanced {α : Type} (key : Nat → α → Nat) (read : Nat → α) :
+    Nat → Nat → Nat → MapTree α
+  | 0, _, _ => .nil
+  | fuel+1, first, n =>
+    if n=0 then .nil else
+      let left := n/2
+      let mid := first+left
+      let x := read mid
+      .node (key mid x) x (indexedBalanced key read fuel first left)
+        (indexedBalanced key read fuel (mid+1) (n-left-1))
+
+def planChunk (words : Array W) (pairs : PairDecoder) (wb pb ib stride n v : Nat) : MapTree PlanNode :=
+  indexedBalanced (fun _ x => stateHash x.ws)
+    (fun i => (planRead words pairs wb pb ib (packTake stride (packDrop (stride*i) v))).1) n 0 n
+
+def poolChunk (T : W) (anchors : Array Anchor) (ab first stride n v : Nat) : MapTree Annotated :=
+  indexedBalanced (fun i _ => first+i)
+    (fun i => (poolRead T anchors ab (packTake stride (packDrop (stride*i) v))).1) n 0 n
+
+def planBranch (v : PlanNode) (l r : MapTree PlanNode) : MapTree PlanNode :=
+  .node (stateHash v.ws) v l r
+
+theorem planBranchOk {T raw k db next v l r}
+    (n : Valid T raw k next) (p : poolDBValid T db)
+    (check : stepTest db T raw k next v = true)
+    (lo : Consistent T raw (k+1) l) (hi : Consistent T raw (k+1) r) :
+    Consistent T raw (k+1) (planBranch v l r) :=
+  ⟨(level_sound (T:=T) (raw:=raw) (k:=k) (db:=db) (next:=next) (tab:=planBranch v .nil .nil) n p
+    (by simpa [planBranch, MapTree.all] using check)).1,lo,hi⟩
+
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoDirect64141 MonoAuto64141
+theorem balanced_every {α : Type} (key : Nat → α → Nat) (read : Nat → α) (p : α → Prop)
+    (ok : ∀ i, p (read i)) (fuel first n : Nat) : (indexedBalanced key read fuel first n).Every p := by
+  induction fuel generalizing first n with
+  | zero => trivial
+  | succ k ih =>
+    rw [indexedBalanced]
+    split
+    · trivial
+    · exact ⟨ok _,ih _ _,ih _ _⟩
+end MonoFront64141
+
+namespace MonoGurvich64141
+
+open MonoContract64141
+open MonoSlice64141 (live_to_run)
+open MonoFront64141 (W obs obs_inj Dead)
+
+theorem run_width {g t ws} (h : Run g t ws) : ws.length ≤ t+1 := by
+  induction t generalizing ws with
+  | zero =>
+    simpa using h.length_eq.symm.le
+  | succ t ih =>
+    obtain ⟨op, ka, kb, a, b, rest, pm, tail⟩ := h
+    have ht := ih tail
+    have hp := pm.length_eq
+    cases ka <;> cases kb <;> simp [kept] at ht hp ⊢ <;> omega
+
+inductive Form where
+  | leaf (w : Wire)
+  | join (op : Bool) (a b : Form)
+def Form.eval : Form → Wire
+  | .leaf w => w
+  | .join op a b => comb op a.eval b.eval
+def Form.leaves : Form → List Wire
+  | .leaf w => [w]
+  | .join _ a b => a.leaves ++ b.leaves
+
+theorem pull_order {α β : Type} (f : α → β) {orig : List α} {xs : List β}
+    (pm : (orig.map f).Perm xs) : ∃ o : List α, o.map f=xs ∧ o.Perm orig := by
+  classical
+  induction xs generalizing orig with
+  | nil =>
+    have e : orig=[] := by have h := pm.length_eq; simpa using h
+    subst orig; exact ⟨[],rfl,List.Perm.refl _⟩
+  | cons x xs ih =>
+    have hx := pm.mem_iff.mpr (List.mem_cons_self : x∈x::xs)
+    obtain ⟨z,hz,rfl⟩ := List.mem_map.mp hx
+    have del := List.perm_cons_erase hz
+    obtain ⟨o,ho,hp⟩ := ih (List.Perm.cons_inv ((del.map f).symm.trans pm))
+    exact ⟨z::o,by simp [ho],(hp.cons _).trans del.symm⟩
+
+theorem forest_form {g t ws} (run : Run g t ws) (tight : t+1=ws.length)
+    {bank : List Form} (order : (bank.map Form.eval).Perm ws) :
+    ∃ form : Form, form.eval=g ∧ form.leaves.Perm (bank.flatMap Form.leaves) := by
+  induction t generalizing ws bank with
+  | zero =>
+    obtain ⟨bs,he,p⟩ := pull_order _ (order.trans run.symm)
+    cases bs with
+    | nil => simp at he
+    | cons b bs =>
+      simp only [List.map_cons,List.cons.injEq,List.map_eq_nil_iff] at he
+      obtain ⟨val,rfl⟩ := he
+      refine ⟨b,val,?_⟩
+      simpa using (p.flatMap (f:=Form.leaves) (g:=Form.leaves) fun _ _ => List.Perm.refl _)
+  | succ t ih =>
+    obtain ⟨op,ka,kb,a,b,rest,pm,tail⟩ := run
+    have hw := run_width tail; have hp := pm.length_eq
+    have kat : ka=false := by cases ka <;> cases kb <;> simp_all [kept] <;> omega
+    have kbt : kb=false := by cases ka <;> cases kb <;> simp_all [kept] <;> omega
+    subst ka; subst kb; simp only [kept,Bool.false_eq_true,ite_false] at tail
+    obtain ⟨bs,hbs,hbank⟩ := pull_order Form.eval (order.trans pm.symm)
+    cases bs with
+    | nil => simp at hbs
+    | cons A post =>
+      cases post with
+      | nil => simp at hbs
+      | cons B post =>
+        simp only [List.map_cons,List.cons.injEq] at hbs
+        obtain ⟨rfl,rfl,rfl⟩ := hbs
+        let node := Form.join op A B
+        obtain ⟨tree,eg,ep⟩ := ih tail (by simp at hp ⊢; omega)
+          (bank:=node::post) (List.Perm.refl _)
+        refine ⟨tree,eg,ep.trans ?_⟩
+        have h := hbank.flatMap (f:=Form.leaves) (g:=Form.leaves) (fun _ _ => List.Perm.refl _)
+        simpa [node,Form.leaves,List.append_assoc] using h
+
+theorem tight_form {g t ws} (run : Run g t ws) (tight : t+1=ws.length) :
+    ∃ f : Form, f.eval=g ∧ f.leaves.Perm ws := by
+  have h : ((ws.map Form.leaf).map Form.eval).Perm ws := by
+    simp [List.map_map,Function.comp_def,Form.eval]
+  obtain ⟨f,he,hm⟩ := forest_form run tight h
+  exact ⟨f,he,by simpa [List.flatMap_map,Function.comp_def,Form.leaves] using hm⟩
+
+def Form.posCert : Form → Row → List Wire
+  | .leaf w, _ => [w]
+  | .join false a b, r => a.posCert r ++ b.posCert r
+  | .join true a b, r => if a.eval r then a.posCert r else b.posCert r
+
+def Form.negCert : Form → Row → List Wire
+  | .leaf w, _ => [w]
+  | .join false a b, r => if a.eval r then b.negCert r else a.negCert r
+  | .join true a b, r => a.negCert r ++ b.negCert r
+
+lemma posCert_leaves {f : Form} {r : Row} {w : Wire} (mem : w ∈ f.posCert r) :
+    w ∈ f.leaves := by
+  induction f with
+  | leaf v => exact mem
+  | join op a b ha hb =>
+    rw [Form.leaves, List.mem_append]
+    cases op
+    · exact (List.mem_append.mp mem).imp ha hb
+    · by_cases e : a.eval r = true
+      · exact Or.inl (ha (by simpa only [Form.posCert, e, ite_true] using mem))
+      · exact Or.inr (hb (by simpa only [Form.posCert, e, Bool.false_eq_true, ite_false] using mem))
+
+lemma negCert_leaves {f : Form} {r : Row} {w : Wire} (mem : w ∈ f.negCert r) :
+    w ∈ f.leaves := by
+  induction f with
+  | leaf v => exact mem
+  | join op a b ha hb =>
+    rw [Form.leaves, List.mem_append]
+    cases op
+    · by_cases e : a.eval r = true
+      · exact Or.inr (hb (by simpa only [Form.negCert, e, ite_true] using mem))
+      · exact Or.inl (ha (by simpa only [Form.negCert, e, Bool.false_eq_true, ite_false] using mem))
+    · exact (List.mem_append.mp mem).imp ha hb
+
+theorem pos_separator {f : Form} {p n : Row} (hp : f.eval p = true) (hn : f.eval n = false) :
+    ∃ w ∈ f.posCert p, w p = true ∧ w n = false := by
+  induction f with
+  | leaf w => exact ⟨w, by simp [Form.posCert], hp, hn⟩
+  | join op a b ha hb =>
+    cases op
+    · have hpt : a.eval p = true ∧ b.eval p = true := by simpa [Form.eval, comb] using hp
+      by_cases e : a.eval n = false
+      · obtain ⟨w,m,hp',hn'⟩ := ha hpt.1 e
+        exact ⟨w, List.mem_append_left _ m, hp',hn'⟩
+      · have ea : a.eval n = true := by cases v : a.eval n <;> simp_all
+        have eb : b.eval n = false := by simpa [Form.eval, comb, ea] using hn
+        obtain ⟨w,m,hp',hn'⟩ := hb hpt.2 eb
+        exact ⟨w, List.mem_append_right _ m, hp', hn'⟩
+    · have hnf : a.eval n = false ∧ b.eval n = false := by simpa [Form.eval, comb] using hn
+      by_cases e : a.eval p = true
+      · simpa only [Form.posCert, e, ite_true] using ha e hnf.1
+      · have ea : a.eval p = false := by cases v : a.eval p <;> simp_all
+        have eb : b.eval p = true := by simpa [Form.eval, comb, ea] using hp
+        simpa only [Form.posCert, e, Bool.false_eq_true, ite_false] using hb eb hnf.2
+
+theorem neg_separator {f : Form} {p n : Row} (hp : f.eval p = true) (hn : f.eval n = false) :
+    ∃ w ∈ f.negCert n, w p = true ∧ w n = false := by
+  induction f with
+  | leaf w => exact ⟨w, by simp [Form.negCert], hp, hn⟩
+  | join op a b ha hb =>
+    cases op
+    · have hpt : a.eval p = true ∧ b.eval p = true := by simpa [Form.eval, comb] using hp
+      by_cases e : a.eval n = true
+      · have eb : b.eval n = false := by simpa [Form.eval, comb, e] using hn
+        simpa only [Form.negCert, e, ite_true] using hb hpt.2 eb
+      · have ea : a.eval n = false := by cases v : a.eval n <;> simp_all
+        simpa only [Form.negCert, e, Bool.false_eq_true, ite_false] using ha hpt.1 ea
+    · have hnf : a.eval n = false ∧ b.eval n = false := by simpa [Form.eval, comb] using hn
+      by_cases e : a.eval p = true
+      · obtain ⟨w,m,hp',hn'⟩ := ha e hnf.1
+        exact ⟨w, List.mem_append_left _ m, hp', hn'⟩
+      · have ea : a.eval p = false := by cases v : a.eval p <;> simp_all
+        have eb : b.eval p = true := by simpa [Form.eval, comb, ea] using hp
+        obtain ⟨w,m,hp',hn'⟩ := hb eb hnf.2
+        exact ⟨w, List.mem_append_right _ m, hp', hn'⟩
+
+theorem certificates_intersect_once {f : Form} {p n : Row} {u v : Wire}
+    (nd : f.leaves.Nodup) (up : u ∈ f.posCert p) (un : u ∈ f.negCert n)
+    (vp : v ∈ f.posCert p) (vn : v ∈ f.negCert n) : u = v := by
+  induction f with
+  | leaf w => simp [Form.posCert] at up vp; exact up.trans vp.symm
+  | join op a b ha hb =>
+    obtain ⟨nda, ndb, sep⟩ := List.nodup_append.mp nd
+    cases op
+    · have up' : u ∈ a.posCert p ∨ u ∈ b.posCert p := List.mem_append.mp up
+      have vp' : v ∈ a.posCert p ∨ v ∈ b.posCert p := List.mem_append.mp vp
+      by_cases e : a.eval n = true
+      · have un' : u ∈ b.negCert n := by simpa only [Form.negCert, e, ite_true] using un
+        have vn' : v ∈ b.negCert n := by simpa only [Form.negCert, e, ite_true] using vn
+        exact hb ndb (up'.resolve_left fun h => sep u (posCert_leaves h) u (negCert_leaves un') rfl)
+          un' (vp'.resolve_left fun h => sep v (posCert_leaves h) v (negCert_leaves vn') rfl) vn'
+      · have un' : u ∈ a.negCert n := by simpa only [Form.negCert, e, Bool.false_eq_true, ite_false] using un
+        have vn' : v ∈ a.negCert n := by simpa only [Form.negCert, e, Bool.false_eq_true, ite_false] using vn
+        exact ha nda (up'.resolve_right fun h => sep u (negCert_leaves un') u (posCert_leaves h) rfl)
+          un' (vp'.resolve_right fun h => sep v (negCert_leaves vn') v (posCert_leaves h) rfl) vn'
+    · have un' : u ∈ a.negCert n ∨ u ∈ b.negCert n := List.mem_append.mp un
+      have vn' : v ∈ a.negCert n ∨ v ∈ b.negCert n := List.mem_append.mp vn
+      by_cases e : a.eval p = true
+      · have up' : u ∈ a.posCert p := by simpa only [Form.posCert, e, ite_true] using up
+        have vp' : v ∈ a.posCert p := by simpa only [Form.posCert, e, ite_true] using vp
+        exact ha nda up'
+          (un'.resolve_right fun h => sep u (posCert_leaves up') u (negCert_leaves h) rfl)
+          vp' (vn'.resolve_right fun h => sep v (posCert_leaves vp') v (negCert_leaves h) rfl)
+      · have up' : u ∈ b.posCert p := by simpa only [Form.posCert, e, Bool.false_eq_true, ite_false] using up
+        have vp' : v ∈ b.posCert p := by simpa only [Form.posCert, e, Bool.false_eq_true, ite_false] using vp
+        exact hb ndb up'
+          (un'.resolve_left fun h => sep u (negCert_leaves h) u (posCert_leaves up') rfl)
+          vp' (vn'.resolve_left fun h => sep v (negCert_leaves h) v (posCert_leaves vp') rfl)
+
+structure Hint where
+  i : Nat
+  j : Nat
+  p : Row
+  n : Row
+  pi : Row
+  pj : Row
+  ni : Row
+  nj : Row
+
+def uniqueDiff (ws : List W) (a : W) (p n : Row) : Bool :=
+  (obs a p && !obs a n) && ws.all (fun w => !(obs w p && !obs w n) || w == a)
+
+lemma uniqueDiff_eq {ws : List W} {a w : W} {p n : Row}
+    (ok : uniqueDiff ws a p n = true) (mem : w ∈ ws)
+    (hp : obs w p = true) (hn : obs w n = false) : w = a := by
+  simp only [uniqueDiff, Bool.and_eq_true] at ok
+  have eq := List.all_eq_true.mp ok.2 w mem
+  simpa [hp, hn] using eq
+
+lemma forced_pos {f : Form} {p n : Row} {ws : List W} {a : W}
+    (leaves : f.leaves.Perm (ws.map obs)) (hp : f.eval p = true) (hn : f.eval n = false)
+    (single : uniqueDiff ws a p n = true) : obs a ∈ f.posCert p := by
+  obtain ⟨w, cert, wp, wn⟩ := pos_separator hp hn
+  obtain ⟨v, hv, rfl⟩ := List.mem_map.mp (leaves.mem_iff.mp (posCert_leaves cert))
+  rw [uniqueDiff_eq single hv wp wn] at cert
+  exact cert
+
+lemma forced_neg {f : Form} {p n : Row} {ws : List W} {a : W}
+    (leaves : f.leaves.Perm (ws.map obs)) (hp : f.eval p = true) (hn : f.eval n = false)
+    (single : uniqueDiff ws a p n = true) : obs a ∈ f.negCert n := by
+  obtain ⟨w, cert, wp, wn⟩ := neg_separator hp hn
+  obtain ⟨v, hv, rfl⟩ := List.mem_map.mp (leaves.mem_iff.mp (negCert_leaves cert))
+  rw [uniqueDiff_eq single hv wp wn] at cert
+  exact cert
+
+def gurvichRoles (T : W) (h : Hint) : Bool :=
+  (obs T h.p && obs T h.pi && obs T h.pj) &&
+    (!obs T h.n && !obs T h.ni && !obs T h.nj)
+
+def gurvichTest (T : W) (ws : List W) (h : Hint) : Bool :=
+  match ws[h.i]?, ws[h.j]? with
+  | some a, some b =>
+      (a != b && gurvichRoles T h) &&
+        (uniqueDiff ws a h.p h.ni && uniqueDiff ws b h.p h.nj) &&
+        (uniqueDiff ws a h.pi h.n && uniqueDiff ws b h.pj h.n)
+  | _, _ => false
+
+theorem gurvich_dead {T : W} {raw ws : List W} {cap : Nat} {h : Hint}
+    (nd : ws.Nodup) (tightSpace : cap+1 ≤ ws.length)
+    (ok : gurvichTest T ws h = true) : Dead T raw cap ws := by
+  intro t fits live
+  have run := live_to_run live nd
+  have width := run_width run
+  have tight : t+1 = (ws.map obs).length := by simp at width ⊢; omega
+  obtain ⟨f, he, perm⟩ := tight_form run tight
+  have leafNodup : f.leaves.Nodup := perm.nodup_iff.mpr (nd.map (fun _ _ eq => obs_inj eq))
+  cases hA : ws[h.i]? with
+  | none => simp [gurvichTest, hA] at ok
+  | some a =>
+    cases hB : ws[h.j]? with
+    | none => simp [gurvichTest, hA, hB] at ok
+    | some b =>
+      simp only [gurvichTest, hA, hB, Bool.and_eq_true, bne_iff_ne] at ok
+      obtain ⟨⟨⟨ne, roles⟩, d1, d2⟩, d3, d4⟩ := ok
+      simp only [gurvichRoles, Bool.and_eq_true, Bool.not_eq_true'] at roles
+      obtain ⟨⟨⟨hp, hpi⟩, hpj⟩, ⟨hn, hni⟩, hnj⟩ := roles
+      have ap := forced_pos perm (by simpa [he] using hp) (by simpa [he] using hni) d1
+      have bp := forced_pos perm (by simpa [he] using hp) (by simpa [he] using hnj) d2
+      have an := forced_neg perm (by simpa [he] using hpi) (by simpa [he] using hn) d3
+      have bn := forced_neg perm (by simpa [he] using hpj) (by simpa [he] using hn) d4
+      exact ne (obs_inj (certificates_intersect_once leafNodup ap an bp bn))
+
+end MonoGurvich64141
+
+namespace MonoFront64141
+open MonoAuto64141 MonoGurvich64141
+def unpackGHint (v : Nat) : Hint :=
+  let slot :=  fun i => (v >>> (5*i)) % 32
+  let row := fun i => (⟨slot i % 25,Nat.mod_lt _ (by decide)⟩ : Row)
+  ⟨slot 0,slot 1,row 2,row 3,row 4,row 5,row 6,row 7⟩
+def hybridNode {T raw} (acts : List (Action T raw)) (prev : MapTree PlanNode) (db : MapTree Annotated)
+    (k : Nat) (node : PlanNode) :=
+  match node.pools with
+  | [hint] => decide node.ws.Nodup && decide (k+2≤node.ws.length) && gurvichTest T node.ws (unpackGHint hint)
+  | e :: b :: h :: reasons => covRoutedTest acts prev db k {node with pools:=reasons} e b h
+  | _ => false
+theorem hybridNodeDead {T raw k} {acts : List (Action T raw)} {prev db node}
+    (ct : Consistent T raw k prev) (pd : poolDBValid T db)
+    (ok : hybridNode acts prev db k node=true) : Dead T raw (k+1) node.ws := by
+  unfold hybridNode at ok
+  split at ok
+  next hint h =>
+    simp only [Bool.and_eq_true,decide_eq_true_eq] at ok
+    exact gurvich_dead ok.1.1 ok.1.2 ok.2
+  next e b h rs he => exact covRoutedDead (node:={node with pools:=rs}) ct pd ok
+  next => contradiction
+theorem hybridLevel {T raw k} {acts : List (Action T raw)} {prev db tab}
+    (ct : Consistent T raw k prev) (pd : poolDBValid T db)
+    (ok : tab.all (hybridNode acts prev db k)=true) : Consistent T raw (k+1) tab :=
+  MapTree.map_valid (l:=tab) (p:=hybridNode acts prev db k) (q:=fun n => Dead T raw (k+1) n.ws)
+    ok (fun _ h => hybridNodeDead ct pd h)
+theorem hybridBranchOk {T : W} {raw : List W} {k : Nat} {acts : List (Action T raw)}
+    {prev : MapTree PlanNode} {db : MapTree Annotated} {v : PlanNode} {l r : MapTree PlanNode}
+    (ct : Consistent T raw k prev) (pd : poolDBValid T db)
+    (check : hybridNode acts prev db k v = true)
+    (lo : Consistent T raw (k+1) l) (hi : Consistent T raw (k+1) r) :
+    Consistent T raw (k+1) (planBranch v l r) :=
+  ⟨hybridNodeDead ct pd check,lo,hi⟩
+def structPlanRead (words : Array W) (pairs : PairDecoder) (wb pb ib v : Nat) : PlanNode :=
+  let nw := packTake 4 v
+  let v := packDrop 4 v
+  let ws := (codes wb nw v).map fun i => words[i]?.getD 0
+  let v := packDrop (wb*nw) v
+  let terminal := v%2
+  let v := v/2
+  if terminal=1 then ⟨ws,[],[packTake 40 v]⟩ else
+  let hits := pairs (packTake pb v)
+  let v := packDrop pb v
+  let hasEx := v%2
+  let v := v/2
+  let ex := if hasEx=1 then packTake 64 v else 0
+  let v := if hasEx=1 then packDrop 64 v else v
+  let width := packTake 4 v
+  let v := packDrop 4 v
+  let n := packTake 10 v
+  let v := packDrop 10 v
+  let digits := packTake n v
+  let v := packDrop n v
+  let nr := packTake 5 v
+  ⟨ws,hits,ex :: 2^width :: digits :: codes ib nr (packDrop 5 v)⟩
+def structPlanChunk (words : Array W) (pairs : PairDecoder) (wb pb ib ow offsets n v : Nat) :
+    MapTree PlanNode :=
+  indexedBalanced (fun _ x => stateHash x.ws)
+    (fun i => structPlanRead words pairs wb pb ib (packDrop (packTake ow (packDrop (ow*i) offsets)) v)) n 0 n
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoDirect64141 MonoAuto64141
+def favorableBank (T : W) (rows : List Nat) : List W → List W → Bool
+  | [], [] => true
+  | x::xs, y::ys => better T x (projectWord rows y) && favorableBank T rows xs ys
+  | _, _ => false
+theorem favorableGet {T rows xs ys} (h : favorableBank T rows xs ys=true) (i : Nat) :
+    better T (xs.getD i 0) (projectWord rows (ys.getD i 0))=true := by
+  induction xs generalizing ys i with
+  | nil => cases ys with
+    | nil =>
+      change better T 0 (projectWord rows 0)=true
+      rw [projectWord_zero, better_self]
+    | cons y ys => simp [favorableBank] at h
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [favorableBank] at h
+    | cons y ys =>
+      simp only [favorableBank,Bool.and_eq_true] at h
+      cases i with
+      | zero => exact h.1
+      | succ i => exact ih h.2 i
+theorem favorablePrefix {T rows xs ys} (h : favorableBank T rows xs ys=true) (g : Prefix) :
+    favorableBank T rows (prefixBank xs g) (prefixBank ys g)=true := by
+  induction g generalizing xs ys with
+  | nil => exact h
+  | cons gate tail ih =>
+    apply ih
+    simp only [favorableBank,Bool.and_eq_true]
+    refine ⟨?_,h⟩
+    unfold prefixGate
+    rw [projectWord_comb]
+    apply MonoDirect64141.better_complete
+    simp only [obs_word]
+    exact toward_comb (better_sound (favorableGet h _)) (better_sound (favorableGet h _)) _
+theorem favorablePair {T rows xs ys} (h : favorableBank T rows xs ys=true)
+    {x : W × W} (mem : x∈xs.zip ys) : x.1∈xs ∧ better T x.1 (projectWord rows x.2)=true := by
+  induction xs generalizing ys with
+  | nil => simp at mem
+  | cons a xs ih =>
+    cases ys with
+    | nil => simp at mem
+    | cons b ys =>
+      simp only [favorableBank,Bool.and_eq_true] at h
+      simp only [List.zip_cons_cons,List.mem_cons] at mem
+      rcases mem with rfl|mem
+      · exact ⟨by simp,h.1⟩
+      · obtain ⟨inside,tow⟩ := ih h.2 mem
+        exact ⟨List.mem_cons_of_mem _ inside,tow⟩
+def favAnchorTest (T : W) (a : Anchor) :=
+  a.rows.length == 25 && projectWord a.rows T == a.child && !constWord a.child &&
+  projectWord a.rows a.mask == ones && favorableBank a.child a.rows a.roots a.lifts
+theorem fav_zip_lift_pass (T : W) (a : Anchor) (n p : Nat) (ha : favAnchorTest T a=true) :
+    validDirectPool T (makePool T a n p).item=true := by
+  simp only [favAnchorTest,Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true'] at ha
+  obtain ⟨⟨⟨⟨hlen,ht⟩,nc⟩,hm⟩,roots⟩ := ha
+  let prog := decodeProg n p
+  let parentBank := prefixBank a.lifts prog
+  let childBank := prefixBank a.roots prog
+  simp only [validDirectPool,validPool,makePool,hlen,ht,nc,hm,beq_self_eq_true,Bool.not_false,
+    Bool.and_self,Bool.true_and]
+  apply List.all_eq_true.mpr
+  intro x hx
+  change x ∈ childBank.zip parentBank at hx
+  obtain ⟨inside,tow⟩ := favorablePair (favorablePrefix roots prog) hx
+  change (numAvail childBank x.1 && better a.child x.1 (projectWord a.rows x.2))=true
+  change x.1∈childBank at inside
+  simp [numAvail,inside,tow]
+def favAnchorsPass (T : W) (anchors : Array Anchor) (ab : Nat) :=
+  (List.range (2^ab)).all (fun i => favAnchorTest T (anchors[i]?.getD emptyAnchor))
+theorem favReadPass {T anchors ab} (h : favAnchorsPass T anchors ab=true) (v) :
+    validDirectPool T (poolRead T anchors ab v).1.item=true := by
+  apply fav_zip_lift_pass
+  apply List.all_eq_true.mp h
+  apply List.mem_range.mpr
+  exact Nat.mod_lt _ (by positivity)
+theorem fav_packed_db_ok {T anchors ab} (h : favAnchorsPass T anchors ab=true) (first stride n v : Nat) :
+    poolDBValid T (poolChunk T anchors ab first stride n v) := by
+  unfold poolChunk poolDBValid
+  apply balanced_every
+  intro i
+  exact favReadPass h _
+end MonoFront64141
+
+namespace t1_6_7
+open MonoFront64141 MonoSlice64141
+def raw : List W := [33554379, 33554389, 38]
+def target : W := 33554375
+def probes : List (Row × Row) := [(0, 3), (0, 4), (0, 5), (1, 3), (1, 4), (1, 5), (2, 3), (2, 4), (2, 5)]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 4 :=
+  root_lower (L:=3) (test:=brute target raw probes 3) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (brute_valid _ _ _ _)
+end t1_6_7
+
+namespace t1_7_11
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [19,33554349,33554382,33554420]
+def target : W := 33554311
+def a0 : Anchor := ⟨[0,1,2,4,5,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554423,t1_6_7.target,t1_6_7.raw,[19,33554341,33554374],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,3),(0,4),(1,4),(2,3)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 4 1
+def ne := planRead words ps 1 4 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 5 := root_plan (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=v4) (acts:=acts) v4Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_7_11
+
+namespace t1_7_19
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [50,33554325,33554345,78]
+def target : W := 33554319
+def a0 : Anchor := ⟨[0,2,3,4,5,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554429,t1_6_7.target,t1_6_7.raw,[33554325,33554345,76],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,4),(0,5),(1,4),(1,6)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 4 1
+def ne := planRead words ps 1 4 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 5 := root_plan (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=v4) (acts:=acts) v4Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_7_19
+
+namespace t1_7_26
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33554331,33554349,33554382,119]
+def target : W := 7
+def a0 : Anchor := ⟨[0,1,2,4,5,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],119,t1_6_7.target,t1_6_7.raw,[19,37,70],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,3),(0,4),(0,5),(1,4)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 4 1
+def ne := planRead words ps 1 4 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 5 := root_plan (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=v4) (acts:=acts) v4Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_7_26
+
+namespace t1_8_13
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33554219,33554261,158,230]
+def target : W := 33554183
+def a0 : Anchor := ⟨[0,1,2,5,6,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554407,t1_6_7.target,t1_6_7.raw,[33554211,33554245,134],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,3),(0,4),(1,3),(1,5)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 4 1
+def ne := planRead words ps 1 4 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 5 := root_plan (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=v4) (acts:=acts) v4Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_8_13
+
+namespace t1_8_17
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [37,42,33554259,33554332]
+def target : W := 33554207
+def a0 : Anchor := ⟨[0,2,4,5,6,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554421,t1_6_7.target,t1_6_7.raw,[37,33554257,33554324],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,5),(0,6),(1,6),(2,5)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 4 1
+def ne := planRead words ps 1 4 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 5 := root_plan (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=v4) (acts:=acts) v4Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_8_17
+
+namespace t1_8_24
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [147,33554303,33554349,33554382,33554420]
+def target : W := 33554183
+def a0 : Anchor := ⟨[0,1,2,7,4,5,6,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],33554423,t1_7_26.target,t1_7_26.raw,[147,33554341,33554374,33554295],5,t1_7_26.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,3),(0,4),(0,7),(1,4),(2,3)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 5 1
+def ne := planRead words ps 1 5 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x1f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 6 := root_plan (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=v5) (acts:=acts) v5Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_8_24
+
+namespace t1_8_25
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [161,100,42,33554259,33554332]
+def target : W := 33554207
+def a0 : Anchor := ⟨[3,0,1,4,5,7,6,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33554427,t1_7_19.target,t1_7_19.raw,[161,42,33554328,33554259],5,t1_7_19.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,5),(0,6),(1,6),(2,5),(2,7)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 5 1
+def ne := planRead words ps 1 5 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x1f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 6 := root_plan (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=v5) (acts:=acts) v5Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_8_25
+
+namespace t1_9_10
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33554179,33553997,182,312,464]
+def target : W := 33553951
+def a0 : Anchor := ⟨[2,3,4,5,6,7,8,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4],508,t1_7_11.target,t1_7_11.raw,[76,180,312,464],5,t1_7_11.lower⟩
+def a1 : Anchor := ⟨[0,1,2,8,6,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554279,t1_6_7.target,t1_6_7.raw,[33554179,33553989,38],4,t1_6_7.lower⟩
+def a2 : Anchor := ⟨[1,3,0,2,8,5,6,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33554287,t1_7_19.target,t1_7_19.raw,[296,33554179,38,33553997],5,t1_7_19.lower⟩
+def a3 : Anchor := ⟨[0,3,1,4,2,8,6,7,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],33554399,t1_8_17.target,t1_8_17.raw,[33554179,280,33553997,150],5,t1_8_17.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 2=true := by decide +kernel
+def pd := poolChunk target anchors 2
+def pe := poolRead target anchors 2
+def db0 := pd 0 5 4 0x18820
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 5 4 _
+def pairsData : List (Row × Row) := [(0,5),(0,6),(0,8),(1,5),(1,8),(2,5),(2,6),(3,6),(4,5),(4,7)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[4,182,312,464,33553997,33554175,33554179]
+def nd := structPlanChunk words ps 3 10 10
+def ne := structPlanRead words ps 3 10 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := hybridNode acts v4 db0 4
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all j5=true) : Consistent target raw 5 tab := hybridLevel (T:=target) (raw:=raw) (k:=4) (db:=db0) (acts:=acts) (prev:=v4) (tab:=tab) v4Ok db0Ok h
+def v5b0 := nd 6 0xfc0 2 0xc5208e3202d6a631901194030dac606
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v5b0Ok : Consistent target raw 5 v5b0 := chk5 (tab:=v5b0) (by decide +kernel)
+def j6 := hybridNode acts v5b0 db0 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db0) (acts:=acts) (prev:=v5b0) (tab:=tab) v5b0Ok db0Ok h
+def v6b0 := nd 1 0x0 1 0x283a06809c4953354b74a01412fe358c5
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0x197,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 7 := root_plan (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=v6b0) (acts:=acts) v6b0Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_9_10
+
+namespace t1_10_8
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33553483,149,294,568]
+def target : W := 63
+def a0 : Anchor := ⟨[1,3,5,6,8,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33554282,t1_6_7.target,t1_6_7.raw,[33553482,290,552],4,t1_6_7.lower⟩
+def a1 : Anchor := ⟨[0,1,2,6,7,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33553863,t1_6_7.target,t1_6_7.raw,[33553475,133,262],4,t1_6_7.lower⟩
+def a2 : Anchor := ⟨[0,3,4,6,7,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554137,t1_6_7.target,t1_6_7.raw,[33553481,145,536],4,t1_6_7.lower⟩
+def a3 : Anchor := ⟨[2,4,5,7,8,9,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],948,t1_6_7.target,t1_6_7.raw,[148,292,560],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 2=true := by decide +kernel
+def pd := poolChunk target anchors 2
+def pe := poolRead target anchors 2
+def db0 := pd 0 5 4 0x18820
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 5 4 _
+def pairsData : List (Row × Row) := [(0,6),(0,7),(1,6),(1,8),(1,9),(2,7),(2,8),(2,9),(3,6),(3,9),(4,7),(4,9),(5,8),(5,9)]
+def ps := decodePairs pairsData
+def action0 : Action target raw := ⟨[0,3,4,1,2,5,6,7,9,8,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨6,false,2⟩,⟨256,false,1⟩,⟨33553633,true,0⟩,⟨512,true,1⟩,⟨24,true,2⟩],by decide +kernel,by decide +kernel⟩
+def action1 : Action target raw := ⟨[1,0,2,3,5,4,6,8,7,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨145,false,1⟩,⟨33553996,true,0⟩,⟨290,true,1⟩],by decide +kernel,by decide +kernel⟩
+def action2 : Action target raw := ⟨[3,0,4,1,5,2,6,9,7,8,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨1,false,3⟩,⟨132,false,2⟩,⟨16,false,1⟩,⟨33553472,true,0⟩,⟨770,true,1⟩,⟨8,true,2⟩,⟨32,true,3⟩],by decide +kernel,by decide +kernel⟩
+def action3 : Action target raw := ⟨[1,3,5,0,2,4,6,8,9,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨4,false,3⟩,⟨2,false,2⟩,⟨385,false,1⟩,⟨33553472,true,0⟩,⟨32,true,1⟩,⟨528,true,2⟩,⟨8,true,3⟩],by decide +kernel,by decide +kernel⟩
+def action4 : Action target raw := ⟨[3,1,5,0,4,2,6,9,8,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨5,false,3⟩,⟨128,false,2⟩,⟨33553746,true,0⟩,⟨512,true,2⟩,⟨40,true,3⟩],by decide +kernel,by decide +kernel⟩
+def acts : List (Action target raw) := [action0,action1,action2,action3,action4]
+def words : Array W := #[149,294,439,568,701,830,33553483,33553631,33553775,33554043]
+def nd := structPlanChunk words ps 4 14 10
+def ne := structPlanRead words ps 4 14 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := hybridNode acts v2 db0 2
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all j3=true) : Consistent target raw 3 tab := hybridLevel (T:=target) (raw:=raw) (k:=2) (db:=db0) (acts:=acts) (prev:=v2) (tab:=tab) v2Ok db0Ok h
+def v3b0 := nd 7 0x2700 2 0xa0a811400c402e96601282a045003101d454264
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v3b0Ok : Consistent target raw 3 v3b0 := chk3 (tab:=v3b0) (by decide +kernel)
+def j4 := hybridNode acts v3b0 db0 3
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all j4=true) : Consistent target raw 4 tab := hybridLevel (T:=target) (raw:=raw) (k:=3) (db:=db0) (acts:=acts) (prev:=v3b0) (tab:=tab) v3b0Ok db0Ok h
+def v4b0 := nd 8 0xc06000 3 0xa02839cc7900720e48491065a0a809d07900722a1e381705a0a809c47900723814541065
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v4b0Ok : Consistent target raw 4 v4b0 := chk4 (tab:=v4b0) (by decide +kernel)
+def j5 := hybridNode acts v4b0 db0 4
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all j5=true) : Consistent target raw 5 tab := hybridLevel (T:=target) (raw:=raw) (k:=4) (db:=db0) (acts:=acts) (prev:=v4b0) (tab:=tab) v4b0Ok db0Ok h
+def v5b0 := nd 8 0xcd00 2 0x503414ed3ace538d007bb58d10004260000000004000001d49c62e0cb4150341ce53a9664491a202030010000000000000aed4321065
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v5b0Ok : Consistent target raw 5 v5b0 := chk5 (tab:=v5b0) (by decide +kernel)
+def j6 := hybridNode acts v5b0 db0 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db0) (acts:=acts) (prev:=v5b0) (tab:=tab) v5b0Ok db0Ok h
+def v6b0 := nd 1 0x0 1 0x274a0675a0a71a00daa08b1a202337ede31064
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0x107,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 7 := root_plan (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=v6b0) (acts:=acts) v6b0Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_10_8
+
+namespace t1_10_12
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33553579,33553989,342,632,924]
+def target : W := 33553439
+def a0 : Anchor := ⟨[1,3,4,5,6,7,8,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],1018,t1_8_13.target,t1_8_13.raw,[170,338,632,920],5,t1_8_13.lower⟩
+def a1 : Anchor := ⟨[4,0,1,3,6,9,5,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4],33554043,t1_7_19.target,t1_7_19.raw,[33553985,82,536,33553451],5,t1_7_19.lower⟩
+def a2 : Anchor := ⟨[0,1,2,6,7,9,8,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],33554375,t1_7_11.target,t1_7_11.raw,[33553539,33553989,326,900],5,t1_7_11.lower⟩
+def a3 : Anchor := ⟨[0,3,2,4,1,9,7,8,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33554335,t1_8_17.target,t1_8_17.raw,[33553925,536,33553547,278],5,t1_8_17.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 2=true := by decide +kernel
+def pd := poolChunk target anchors 2
+def pe := poolRead target anchors 2
+def db0 := pd 0 5 4 0x18820
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 5 4 _
+def pairsData : List (Row × Row) := [(0,5),(0,6),(0,7),(0,9),(1,5),(1,6),(1,7),(2,6),(2,8),(2,9),(3,5),(3,7),(4,8)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[2,342,632,924,33553579,33553919,33553989]
+def nd := structPlanChunk words ps 3 13 10
+def ne := structPlanRead words ps 3 13 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := hybridNode acts v4 db0 4
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all j5=true) : Consistent target raw 5 tab := hybridLevel (T:=target) (raw:=raw) (k:=4) (db:=db0) (acts:=acts) (prev:=v4) (tab:=tab) v4Ok db0Ok h
+def v5b0 := nd 6 0xfc0 2 0xe610500182d6a631903014451dac606
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v5b0Ok : Consistent target raw 5 v5b0 := chk5 (tab:=v5b0) (by decide +kernel)
+def j6 := hybridNode acts v5b0 db0 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db0) (acts:=acts) (prev:=v5b0) (tab:=tab) v5b0Ok db0Ok h
+def v6b0 := nd 1 0x0 1 0x141d03404e24beafa6fa900a09fff358c5
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0x893,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 7 := root_plan (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=v6b0) (acts:=acts) v6b0Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_10_12
+
+namespace t1_10_21
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33553591,33553755,33554029,910]
+def target : W := 33553423
+def a0 : Anchor := ⟨[1,2,3,7,8,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],910,t1_6_7.target,t1_6_7.raw,[134,266,524],4,t1_6_7.lower⟩
+def a1 : Anchor := ⟨[0,2,3,5,6,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554029,t1_6_7.target,t1_6_7.raw,[33553445,33553481,524],4,t1_6_7.lower⟩
+def a2 : Anchor := ⟨[0,1,3,4,6,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33553755,t1_6_7.target,t1_6_7.raw,[33553427,33553481,266],4,t1_6_7.lower⟩
+def a3 : Anchor := ⟨[0,1,2,4,5,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33553591,t1_6_7.target,t1_6_7.raw,[33553427,33553445,134],4,t1_6_7.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 2=true := by decide +kernel
+def pd := poolChunk target anchors 2
+def pe := poolRead target anchors 2
+def db0 := pd 0 5 4 0x18820
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 5 4 _
+def pairsData : List (Row × Row) := [(0,4),(0,5),(0,6),(1,4),(1,7),(1,8),(2,5),(2,7),(2,9),(3,5),(3,6),(3,8),(3,9)]
+def ps := decodePairs pairsData
+def action0 : Action target raw := ⟨[0,2,1,3,5,4,6,7,9,8,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨274,false,1⟩,⟨33553609,true,0⟩,⟨548,true,1⟩],by decide +kernel,by decide +kernel⟩
+def action1 : Action target raw := ⟨[0,1,3,2,4,6,5,8,7,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨164,false,1⟩,⟨33553939,true,0⟩,⟨328,true,1⟩],by decide +kernel,by decide +kernel⟩
+def action2 : Action target raw := ⟨[0,2,3,1,5,6,4,9,7,8,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨128,false,2⟩,⟨54,false,1⟩,⟨33553409,true,0⟩,⟨768,true,1⟩,⟨72,true,2⟩],by decide +kernel,by decide +kernel⟩
+def action3 : Action target raw := ⟨[0,3,1,2,6,4,5,8,9,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨18,false,2⟩,⟨384,false,1⟩,⟨33553409,true,0⟩,⟨108,true,1⟩,⟨512,true,2⟩],by decide +kernel,by decide +kernel⟩
+def action4 : Action target raw := ⟨[0,3,2,1,6,5,4,9,8,7,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨146,false,2⟩,⟨33553701,true,0⟩,⟨584,true,2⟩],by decide +kernel,by decide +kernel⟩
+def acts : List (Action target raw) := [action0,action1,action2,action3,action4]
+def words : Array W := #[134,266,910,33553427,33553445,33553481,33553591,33553755,33554029]
+def nd := structPlanChunk words ps 4 13 10
+def ne := structPlanRead words ps 4 13 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := hybridNode acts v2 db0 2
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all j3=true) : Consistent target raw 3 tab := hybridLevel (T:=target) (raw:=raw) (k:=2) (db:=db0) (acts:=acts) (prev:=v2) (tab:=tab) v2Ok db0Ok h
+def v3b0 := nd 7 0x2680 2 0x282a045003113604a8694150028018858681034
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v3b0Ok : Consistent target raw 3 v3b0 := chk3 (tab:=v3b0) (by decide +kernel)
+def j4 := hybridNode acts v3b0 db0 3
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all j4=true) : Consistent target raw 4 tab := hybridLevel (T:=target) (raw:=raw) (k:=3) (db:=db0) (acts:=acts) (prev:=v3b0) (tab:=tab) v3b0Ok db0Ok h
+def v4b0 := nd 8 0xc06000 3 0x9c682a0472004112d02874359c683a08720041198e8716059c682a007200410b0a287035
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v4b0Ok : Consistent target raw 4 v4b0 := chk4 (tab:=v4b0) (by decide +kernel)
+def j5 := hybridNode acts v4b0 db0 4
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all j5=true) : Consistent target raw 5 tab := hybridLevel (T:=target) (raw:=raw) (k:=4) (db:=db0) (acts:=acts) (prev:=v4b0) (tab:=tab) v4b0Ok db0Ok h
+def v5b0 := nd 8 0xcc00 2 0x139ce341503401646d2409010980000000000800007b92287635a02729c682a04ba92340901018000000000000040792e287605
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v5b0Ok : Consistent target raw 5 v5b0 := chk5 (tab:=v5b0) (by decide +kernel)
+def j6 := hybridNode acts v5b0 db0 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db0) (acts:=acts) (prev:=v5b0) (tab:=tab) v5b0Ok db0Ok h
+def v6b0 := nd 1 0x0 1 0x13ad0140ce9414e26d1a6c0d10119bbfe28764
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0xf,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 7 := root_plan (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=v6b0) (acts:=acts) v6b0Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_10_21
+
+namespace t1_11_9
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33552523,33552661,614,1144,1952]
+def target : W := 33552447
+def a0 : Anchor := ⟨[0,1,2,3,4,5,7,8,9,10,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],33554367,t1_10_8.target,t1_10_8.raw,[33552523,33552661,550,1080],7,t1_10_8.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,6),(0,7),(0,8),(1,7),(3,7),(5,6)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 6 1
+def ne := planRead words ps 1 6 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def j6 := (symJudge acts v5)
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 5 j6)=true) : Consistent target raw 6 tab := level_sound (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=tab) (next:=j6) (symValid (acts:=acts) v5Ok) db0Ok h
+def v6 : MapTree PlanNode := .nil
+theorem v6Ok : Consistent target raw 6 v6 := trivial
+def j7 := (symJudge acts v6)
+theorem chk7 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 6 j7)=true) : Consistent target raw 7 tab := level_sound (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=tab) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h
+theorem br7 {v l r} (h : stepTest db0 target raw 6 j7 v=true) (hl : Consistent target raw 7 l) (hr : Consistent target raw 7 r) : Consistent target raw 7 (planBranch v l r) := planBranchOk (T:=target) (raw:=raw) (k:=6) (db:=db0) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h hl hr
+def v7 : MapTree PlanNode := .nil
+theorem v7Ok : Consistent target raw 7 v7 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x3f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 8 := root_plan (T:=target) (raw:=raw) (k:=7) (db:=db0) (tab:=v7) (acts:=acts) v7Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_11_9
+
+namespace t1_11_23
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33552727,33553131,33553597,1850,1996]
+def target : W := 33552399
+def a0 : Anchor := ⟨[0,1,3,5,6,7,9,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33553131,t1_7_11.target,t1_7_11.raw,[33552451,33552553,554,712],5,t1_7_11.lower⟩
+def a1 : Anchor := ⟨[0,2,3,7,4,5,10,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33553597,t1_7_11.target,t1_7_11.raw,[33552405,33552553,1164,1080],5,t1_7_11.lower⟩
+def a2 : Anchor := ⟨[1,2,3,4,5,8,9,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],1854,t1_8_13.target,t1_8_13.raw,[278,554,1084,1804],5,t1_8_13.lower⟩
+def a3 : Anchor := ⟨[2,1,3,6,7,8,10,9,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],1998,t1_8_13.target,t1_8_13.raw,[326,1164,714,1802],5,t1_8_13.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 2=true := by decide +kernel
+def pd := poolChunk target anchors 2
+def pe := poolRead target anchors 2
+def db0 := pd 0 5 4 0x18820
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 5 4 _
+def pairsData : List (Row × Row) := [(0,4),(0,5),(0,6),(0,7),(1,4),(1,5),(1,6),(1,8),(2,4),(2,6),(2,7),(2,8),(3,5),(3,7),(3,9),(3,10)]
+def ps := decodePairs pairsData
+def action0 : Action target raw := ⟨[0,2,1,3,6,7,4,5,8,10,9,11,12,13,14,15,16,17,18,19,20,21,22,23,24],[⟨48,false,2⟩,⟨514,false,1⟩,⟨33552649,true,0⟩,⟨1028,true,1⟩,⟨192,true,2⟩],by decide +kernel,by decide +kernel⟩
+def acts : List (Action target raw) := [action0]
+def words : Array W := #[1850,1996,33552727,33553131,33553597]
+def nd := structPlanChunk words ps 3 16 10
+def ne := structPlanRead words ps 3 16 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def j6 := hybridNode acts v5 db0 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db0) (acts:=acts) (prev:=v5) (tab:=tab) v5Ok db0Ok h
+def v6b0 := nd 1 0x0 1 0x283a0a81a0092a80064a804c4ffff111a5
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0x147,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 7 := root_plan (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=v6b0) (acts:=acts) v6b0Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_11_23
+
+namespace t1_11_29
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33553380,363,691,33553629,33554206]
+def target : W := 33552415
+def a0 : Anchor := ⟨[0,1,3,4,5,6,7,8,9,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],2043,t1_10_21.target,t1_10_21.raw,[363,691,1241,1818],7,t1_10_21.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,5),(0,6),(0,7),(1,5),(2,10)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 5 1
+def ne := planRead words ps 1 5 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def j6 := (symJudge acts v5)
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 5 j6)=true) : Consistent target raw 6 tab := level_sound (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=tab) (next:=j6) (symValid (acts:=acts) v5Ok) db0Ok h
+def v6 : MapTree PlanNode := .nil
+theorem v6Ok : Consistent target raw 6 v6 := trivial
+def j7 := (symJudge acts v6)
+theorem chk7 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 6 j7)=true) : Consistent target raw 7 tab := level_sound (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=tab) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h
+theorem br7 {v l r} (h : stepTest db0 target raw 6 j7 v=true) (hl : Consistent target raw 7 l) (hr : Consistent target raw 7 r) : Consistent target raw 7 (planBranch v l r) := planBranchOk (T:=target) (raw:=raw) (k:=6) (db:=db0) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h hl hr
+def v7 : MapTree PlanNode := .nil
+theorem v7Ok : Consistent target raw 7 v7 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x1f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 8 := root_plan (T:=target) (raw:=raw) (k:=7) (db:=db0) (tab:=v7) (acts:=acts) v7Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_11_29
+
+namespace t1_12_15
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33550667,33550997,1254,2296,3902]
+def target : W := 33550399
+def a0 : Anchor := ⟨[0,1,2,3,4,5,8,9,10,11,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8],33554239,t1_10_8.target,t1_10_8.raw,[33550603,33550869,1062,2104],7,t1_10_8.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,6),(0,7),(1,6),(1,8),(3,8)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 5 1
+def ne := planRead words ps 1 5 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def j6 := (symJudge acts v5)
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 5 j6)=true) : Consistent target raw 6 tab := level_sound (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=tab) (next:=j6) (symValid (acts:=acts) v5Ok) db0Ok h
+def v6 : MapTree PlanNode := .nil
+theorem v6Ok : Consistent target raw 6 v6 := trivial
+def j7 := (symJudge acts v6)
+theorem chk7 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 6 j7)=true) : Consistent target raw 7 tab := level_sound (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=tab) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h
+theorem br7 {v l r} (h : stepTest db0 target raw 6 j7 v=true) (hl : Consistent target raw 7 l) (hr : Consistent target raw 7 r) : Consistent target raw 7 (planBranch v l r) := planBranchOk (T:=target) (raw:=raw) (k:=6) (db:=db0) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h hl hr
+def v7 : MapTree PlanNode := .nil
+theorem v7Ok : Consistent target raw 7 v7 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x1f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 8 := root_plan (T:=target) (raw:=raw) (k:=7) (db:=db0) (tab:=v7) (acts:=acts) v7Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_12_15
+
+namespace t1_12_28
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [970,33551061,33551719,33552825,3646]
+def target : W := 33550399
+def a0 : Anchor := ⟨[0,2,4,5,6,7,8,9,10,11,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33554421,t1_10_21.target,t1_10_21.raw,[33551061,33551717,33552817,3636],7,t1_10_21.lower⟩
+def anchors : Array Anchor := #[a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 1=true := by decide +kernel
+def pd := poolChunk target anchors 1
+def pe := poolRead target anchors 1
+def db0 := pd 0 4 1 0x0
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 4 1 _
+def pairsData : List (Row × Row) := [(0,6),(0,7),(0,8),(1,6),(1,10)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[]
+def nd := planChunk words ps 1 5 1
+def ne := planRead words ps 1 5 1
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def j3 := (symJudge acts v2)
+theorem chk3 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 2 j3)=true) : Consistent target raw 3 tab := level_sound (T:=target) (raw:=raw) (k:=2) (db:=db0) (tab:=tab) (next:=j3) (symValid (acts:=acts) v2Ok) db0Ok h
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def j4 := (symJudge acts v3)
+theorem chk4 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 3 j4)=true) : Consistent target raw 4 tab := level_sound (T:=target) (raw:=raw) (k:=3) (db:=db0) (tab:=tab) (next:=j4) (symValid (acts:=acts) v3Ok) db0Ok h
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := (symJudge acts v4)
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 4 j5)=true) : Consistent target raw 5 tab := level_sound (T:=target) (raw:=raw) (k:=4) (db:=db0) (tab:=tab) (next:=j5) (symValid (acts:=acts) v4Ok) db0Ok h
+def v5 : MapTree PlanNode := .nil
+theorem v5Ok : Consistent target raw 5 v5 := trivial
+def j6 := (symJudge acts v5)
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 5 j6)=true) : Consistent target raw 6 tab := level_sound (T:=target) (raw:=raw) (k:=5) (db:=db0) (tab:=tab) (next:=j6) (symValid (acts:=acts) v5Ok) db0Ok h
+def v6 : MapTree PlanNode := .nil
+theorem v6Ok : Consistent target raw 6 v6 := trivial
+def j7 := (symJudge acts v6)
+theorem chk7 {tab : MapTree PlanNode} (h : tab.all (stepTest db0 target raw 6 j7)=true) : Consistent target raw 7 tab := level_sound (T:=target) (raw:=raw) (k:=6) (db:=db0) (tab:=tab) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h
+theorem br7 {v l r} (h : stepTest db0 target raw 6 j7 v=true) (hl : Consistent target raw 7 l) (hr : Consistent target raw 7 r) : Consistent target raw 7 (planBranch v l r) := planBranchOk (T:=target) (raw:=raw) (k:=6) (db:=db0) (next:=j7) (symValid (acts:=acts) v6Ok) db0Ok h hl hr
+def v7 : MapTree PlanNode := .nil
+theorem v7Ok : Consistent target raw 7 v7 := trivial
+def rootNode : PlanNode := ⟨[],ps 0x1f,codes 1 1 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 8 := root_plan (T:=target) (raw:=raw) (k:=7) (db:=db0) (tab:=v7) (acts:=acts) v7Ok db0Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_12_28
+
+namespace t1_16_22
+open MonoFront64141 MonoSlice64141 MonoDirect64141 MonoAuto64141
+def raw : List W := [33530903,33499499,33513149,37838,58288,64704]
+def target : W := 33489151
+def a0 : Anchor := ⟨[6,0,2,5,7,4,13,15,11,12,10,14,6,6,6,6,6,6,6,6,6,6,6,6,6],33553653,t1_12_15.target,t1_12_15.raw,[33499233,37060,33530901,57520,33512629],8,t1_12_15.lower⟩
+def a1 : Anchor := ⟨[1,2,3,6,7,12,8,9,15,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],37838,t1_9_10.target,t1_9_10.raw,[32774,330,4748,37056,33664],7,t1_9_10.lower⟩
+def a2 : Anchor := ⟨[2,4,7,9,10,12,14,15,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],54932,t1_8_24.target,t1_8_24.raw,[33812,22164,37508,49808,54400],6,t1_8_24.lower⟩
+def a3 : Anchor := ⟨[0,2,3,4,5,7,9,10,11,12,14,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33513149,t1_11_9.target,t1_11_9.raw,[33489941,33490985,4748,17072,23680],8,t1_11_9.lower⟩
+def a4 : Anchor := ⟨[3,5,6,7,8,9,11,12,13,14,15,3,3,3,3,3,3,3,3,3,3,3,3,3,3],64488,t1_11_23.target,t1_11_23.raw,[10600,23208,37832,58272,63680],7,t1_11_23.lower⟩
+def a5 : Anchor := ⟨[1,4,2,5,3,0,15,8,13,9,10,11,1,1,1,1,1,1,1,1,1,1,1,1,1],33533759,t1_12_28.target,t1_12_28.raw,[41776,33550,33530903,33499435,33492541],8,t1_12_28.lower⟩
+def a6 : Anchor := ⟨[0,2,6,1,3,10,13,11,15,12,8,6,6,6,6,6,6,6,6,6,6,6,6,6,6],33537359,t1_11_29.target,t1_11_29.raw,[48192,33530887,33496077,33499467,37198],8,t1_11_29.lower⟩
+def a7 : Anchor := ⟨[0,2,3,4,5,7,10,11,12,14,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10],33512637,t1_10_8.target,t1_10_8.raw,[33489941,33490985,4236,16560],7,t1_10_8.lower⟩
+def a8 : Anchor := ⟨[4,5,1,7,6,14,13,9,8,15,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4],58354,t1_10_12.target,t1_10_12.raw,[17072,40978,8546,57536,33730],7,t1_10_12.lower⟩
+def a9 : Anchor := ⟨[5,6,7,13,14,15,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],57568,t1_6_7.target,t1_6_7.raw,[8288,16544,32960],4,t1_6_7.lower⟩
+def a10 : Anchor := ⟨[1,4,0,2,13,15,10,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33530903,t1_7_19.target,t1_7_19.raw,[40976,33497091,32774,33489941],5,t1_7_19.lower⟩
+def a11 : Anchor := ⟨[6,5,7,11,12,13,15,14,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],63712,t1_8_13.target,t1_8_13.raw,[10336,37056,22688,57504],5,t1_8_13.lower⟩
+def a12 : Anchor := ⟨[0,2,6,4,5,7,10,11,12,14,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10],33512693,t1_10_8.target,t1_10_8.raw,[33489941,33491041,4292,16560],7,t1_10_8.lower⟩
+def a13 : Anchor := ⟨[0,1,2,3,13,10,11,15,8,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33533711,t1_10_21.target,t1_10_21.raw,[33530887,33499403,33492493,33550],7,t1_10_21.lower⟩
+def a14 : Anchor := ⟨[0,4,5,13,10,11,9,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13],33500721,t1_7_26.target,t1_7_26.raw,[33498129,33499169,8752,33492529],5,t1_7_26.lower⟩
+def a15 : Anchor := ⟨[0,4,5,10,11,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33492529,t1_6_7.target,t1_6_7.raw,[33489937,33490977,560],4,t1_6_7.lower⟩
+def a16 : Anchor := ⟨[1,5,0,3,13,8,11,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33499435,t1_7_19.target,t1_7_19.raw,[8480,33497091,266,33490985],5,t1_7_19.lower⟩
+def a17 : Anchor := ⟨[3,5,7,9,11,12,14,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],23208,t1_7_11.target,t1_7_11.raw,[2088,4744,17056,22656],5,t1_7_11.lower⟩
+def a18 : Anchor := ⟨[0,4,5,10,11,14,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33508401,t1_6_7.target,t1_6_7.raw,[33489937,33490977,16432],4,t1_6_7.lower⟩
+def a19 : Anchor := ⟨[5,0,6,1,3,13,11,8,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33499499,t1_8_25.target,t1_8_25.raw,[8480,10304,33497091,33490985,330],6,t1_8_25.lower⟩
+def a20 : Anchor := ⟨[0,6,1,3,13,11,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33499467,t1_7_19.target,t1_7_19.raw,[10304,33497091,33490953,330],5,t1_7_19.lower⟩
+def a21 : Anchor := ⟨[0,1,2,3,13,10,11,15,8,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33537295,t1_10_21.target,t1_10_21.raw,[33530887,33499403,33496077,37134],7,t1_10_21.lower⟩
+def a22 : Anchor := ⟨[0,2,3,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33496077,t1_6_7.target,t1_6_7.raw,[33489925,33490953,4108],4,t1_6_7.lower⟩
+def a23 : Anchor := ⟨[0,2,3,10,11,9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33492493,t1_6_7.target,t1_6_7.raw,[33489925,33490953,524],4,t1_6_7.lower⟩
+def a24 : Anchor := ⟨[4,5,1,13,9,15,8,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],41778,t1_7_11.target,t1_7_11.raw,[560,40978,8482,33538],5,t1_7_11.lower⟩
+def a25 : Anchor := ⟨[5,6,7,8,9,13,14,15,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5],58336,t1_8_13.target,t1_8_13.raw,[8544,17056,33728,57536],5,t1_8_13.lower⟩
+def a26 : Anchor := ⟨[0,1,2,13,10,15,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33530887,t1_6_7.target,t1_6_7.raw,[33497091,33489925,32774],4,t1_6_7.lower⟩
+def a27 : Anchor := ⟨[2,4,7,15,10,12,14,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15],54420,t1_7_26.target,t1_7_26.raw,[33812,36996,49296,21652],5,t1_7_26.lower⟩
+def a28 : Anchor := ⟨[6,4,5,7,13,15,14,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],57584,t1_7_19.target,t1_7_19.raw,[40976,8288,32960,16560],5,t1_7_19.lower⟩
+def a29 : Anchor := ⟨[0,4,5,13,10,11,14,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13],33516593,t1_7_26.target,t1_7_26.raw,[33498129,33499169,24624,33508401],5,t1_7_26.lower⟩
+def a30 : Anchor := ⟨[2,4,7,9,10,12,14,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],22164,t1_7_11.target,t1_7_11.raw,[1044,4740,17040,21632],5,t1_7_11.lower⟩
+def a31 : Anchor := ⟨[3,6,7,8,9,15,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33736,t1_6_7.target,t1_6_7.raw,[328,648,32960],4,t1_6_7.lower⟩
+def a32 : Anchor := ⟨[3,6,7,12,8,9,15,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],37832,t1_7_11.target,t1_7_11.raw,[328,4744,37056,33664],5,t1_7_11.lower⟩
+def a33 : Anchor := ⟨[1,2,3,15,8,9,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],33550,t1_6_7.target,t1_6_7.raw,[32774,266,524],4,t1_6_7.lower⟩
+def a34 : Anchor := ⟨[2,6,1,3,15,12,8,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],37198,t1_7_19.target,t1_7_19.raw,[36928,32774,4108,330],5,t1_7_19.lower⟩
+def a35 : Anchor := ⟨[0,6,2,13,10,15,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33530949,t1_6_7.target,t1_6_7.raw,[33497153,33489925,32836],4,t1_6_7.lower⟩
+def a36 : Anchor := ⟨[6,5,7,11,12,14,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],22752,t1_6_7.target,t1_6_7.raw,[2144,4288,16544],4,t1_6_7.lower⟩
+def a37 : Anchor := ⟨[0,2,6,10,11,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33496133,t1_6_7.target,t1_6_7.raw,[33489925,33491009,4164],4,t1_6_7.lower⟩
+def a38 : Anchor := ⟨[0,1,3,13,11,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],33499403,t1_6_7.target,t1_6_7.raw,[33497091,33490953,266],4,t1_6_7.lower⟩
+def a39 : Anchor := ⟨[1,6,2,7,3,15,8,9,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],33742,t1_8_17.target,t1_8_17.raw,[32774,32960,330,652],5,t1_8_17.lower⟩
+def a40 : Anchor := ⟨[6,0,2,13,15,11,12,10,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],33537093,t1_8_13.target,t1_8_13.raw,[33499201,36932,33530885,33496069],5,t1_8_13.lower⟩
+def anchors : Array Anchor := #[a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0,a0]
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem rootsOk : favAnchorsPass target anchors 6=true := by decide +kernel
+def pd := poolChunk target anchors 6
+def pe := poolRead target anchors 6
+def db0 := pd 0 42 91 0x14218886000000801180000020c480000004193000000000160000004095420942188c60004044120400000208420002048220c0000018a4300041841234c008320cc5000518622180000018a470000006113000000186400000004090c000c02068600050041a1400000102470000008191800000106450000008192000000106400004044020c000000001400020c8321400101100870000008090400101104800000004010c00000000130000004011c00000204460000008112000000000120000006193400040106830002048321400000000110000006190c0000000010000000619180000010648000000209040000020e4600000082920000000000f0000006113800000104470004188321800148184850000004110c00142080800000000001c000001044d0000006191c000001824000000040130000000824700000000018000000000b00000041100000000000a000000829140000000009000204622180000018a45000000409000000008240000000000200000010048000000621180000020c450000004190c00000000030000004110400000106470000008190400141188860003048321400000000050000002011000041104810000002090c0000000002000204802000000000001000000801000000000000
+theorem db0Ok : poolDBValid target db0 := fav_packed_db_ok rootsOk 0 42 91 _
+def db1 := pd 92 42 91 0x1884e0000000008420948080c00825086131400000184420002048220400000208450000004013400146080800000000008020946080c0000504612140014620c8600000041108001441848500051020200000000824d0005248321800105184850003144120c00083080800000006113400000188580000000007c000831848500031020a14000831048500000060134a08c2208c400000061920001011008400040c81a04c2901104c30004044121c000000001c00000083100001010808000000000034000c320c800004044120c000001844500000000078000001044c000000209140000020c4600000000074000831068500000082120000000825c000104412300000008048286304203000008318a8500000060934000001004520241041314c008120cc810241060334001051068818a20483318000000001b00000080908001030828130a1044130c000411048700000000038000000001a00000000064000002084000000000060000c108080000304612140008120c8600000040110000411048300000020100000001824300030841234000c4188860000000005c0014018a8000050040a140000018247000000409140000018a400001048220c0000018451000204802180008120c88000000609040000020843
+theorem db1Ok : poolDBValid target db1 := fav_packed_db_ok rootsOk 92 42 91 _
+def db2 := MapTree.node 91 (pe 0x18245).1 db0 db1
+theorem db2Ok : poolDBValid target db2 := ⟨favReadPass rootsOk 0x18245,db0Ok,db1Ok⟩
+def db3 := pd 184 42 91 0x2045331030020b0c0008018a8500050061a18001072008528220040b00000801028000030020a0c40946082c300000061178000000001500051820a0c000832088300020c81a1480041104cd00000000098000001804a00030061a18001040808420020462318000000002500000081914000000002400000082118c00c120cc50005086121820942184c60825182030c00146080830000002010400142188850005204020000000000230825204030020942188c50000002011c000002004800000041110000c1080870000004112000081188850000008110000141188850003042020c001012048500000062114000001844600041c62214001051848600030c40200000830808300000020134a0882208c30004042021cc0101100c0300104623140010110080000104622140010108083000000401000000008043000000411142008320ec60000008211020143106c300020c83a18000001065300000040910001431068300000000010000001844400020c83200001052008520040441334000c020e860000006014c80141188c600000000088000002044500000061914000c418485000408612340008320c8600050c4120c0000020243000518402100014220c860005184120c0000020841000508612140000020045
+theorem db3Ok : poolDBValid target db3 := fav_packed_db_ok rootsOk 184 42 91 _
+def db4 := pd 276 53 91 0x50c60a0c00000000300880000010010285000000200c54000000020060a0c0000000030caa0000000010655000500409006300008050c62b0c0000020e411080000000018a44000000a18c54180000050061a00000002801050a0000004018680000000400c54180000000061160000002063011a000000c510485000000000413100000020c81a1800000286205060000014010680000000801034300000010041a000000020020d0a0000008010283000304a110263000000314412000008128c201860000014220486000000a30804180030040441300001800822098a000000c020281000000201064280000030060a340000020820908000c5140106c0000610a008362800000314832000000018a4010a000208c420cc00001046210062800000000611800000008241102000000c420085000000621064000000031482200000c12842098c0000010310081000000a1082430000825084131800000000200820000000010446000000000c42a80000050882218000000003109a000000000804c0000000000014000000000409040000000020c820000000018045000000001072280000010481200000002024110c0000014018284000100a18c361800000000609100000028630d0600000000000270000000004123000000000621640000010630502000c0081200c6000000418c34300000050c20a0c0000018a2050000060942186c6000000829004300008020c62b14000002001050a000000002025300041c4008160000182520823208098428030e0c000000c120493182620600418180000040020a540000029041110000001000828d
+theorem db4Ok : poolDBValid target db4 := fav_packed_db_ok rootsOk 276 53 91 _
+def db5 := MapTree.node 275 (pe 0xc2140186c6).1 db3 db4
+theorem db5Ok : poolDBValid target db5 := ⟨favReadPass rootsOk 0xc2140186c6,db3Ok,db4Ok⟩
+def db6 := MapTree.node 183 (pe 0x14808080).1 db2 db5
+theorem db6Ok : poolDBValid target db6 := ⟨favReadPass rootsOk 0x14808080,db2Ok,db5Ok⟩
+def pairsData : List (Row × Row) := [(0,8),(0,9),(0,10),(0,11),(0,12),(0,13),(1,8),(1,12),(1,13),(1,15),(2,8),(2,9),(2,10),(2,12),(2,13),(2,15),(3,8),(3,9),(3,11),(3,12),(4,9),(4,10),(4,11),(4,12),(4,13),(4,14),(4,15),(5,8),(5,9),(5,11),(5,13),(5,14),(6,8),(6,11),(6,12),(6,13),(6,15),(7,9),(7,12),(7,14),(7,15)]
+def ps := decodePairs pairsData
+def acts : List (Action target raw) := []
+def words : Array W := #[60,330,4748,8554,17072,17076,17402,21180,32774,33102,37056,37062,37838,41342,49846,58288,58294,58362,58366,61654,62462,64704,33489941,33490271,33490985,33490989,33492029,33494165,33494685,33495725,33497091,33497155,33497379,33497419,33499499,33500543,33501839,33504239,33505969,33506997,33508025,33513149,33514163,33523759,33526997,33528041,33528815,33530903,33531231,33532271,33532991,33533311,33534147,33535191,33535647,33535967,33536199,33536495,33537007,33547187,33548215,33548499,33549241,33549307,33553623]
+def nd := structPlanChunk words ps 7 41 10
+def ne := structPlanRead words ps 7 41 10
+def v2 : MapTree PlanNode := .nil
+theorem v2Ok : Consistent target raw 2 v2 := trivial
+def v3 : MapTree PlanNode := .nil
+theorem v3Ok : Consistent target raw 3 v3 := trivial
+def v4 : MapTree PlanNode := .nil
+theorem v4Ok : Consistent target raw 4 v4 := trivial
+def j5 := hybridNode acts v4 db6 4
+theorem chk5 {tab : MapTree PlanNode} (h : tab.all j5=true) : Consistent target raw 5 tab := hybridLevel (T:=target) (raw:=raw) (k:=4) (db:=db6) (acts:=acts) (prev:=v4) (tab:=tab) v4Ok db6Ok h
+def v5b0 := nd 1 0x0 1 0x2da62a004047b5188811a6
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v5b0Ok : Consistent target raw 5 v5b0 := chk5 (tab:=v5b0) (by decide +kernel)
+def j6 := hybridNode acts v5b0 db6 5
+theorem chk6 {tab : MapTree PlanNode} (h : tab.all j6=true) : Consistent target raw 6 tab := hybridLevel (T:=target) (raw:=raw) (k:=5) (db:=db6) (acts:=acts) (prev:=v5b0) (tab:=tab) v5b0Ok db6Ok h
+def v6b0 := nd 11 0x784e4db23355c6a5f34639bbe5d6a34eb1782342f02f000 17 0x14f091a21063d92f5a314a2753cc4688628f6ac86294461d4f311a21863daaf1888d9875b4c5400a28f6acc6294409e71a6adee0c970480812c0404867981ed46294469b7ce37851c80311e2004006982a4978c5288d3a1a43b8241ca8f64313a230e8788cc09052a3d90c4470c3d35ca5eb58129569d6a150282000c0d64db03da8952896febf6fabd6f62c649200002491000786301c18592687b016a512b54733c020ca8f5e314a200f7ae298adf44aae914400002a210400deccb04578b528952a21dc220e547af189cc0175b42540080951ed86220469d0d0196120e547af181d11a75b42540080951ebc4a20469d6d095002823d78c148811a7
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v6b0Ok : Consistent target raw 6 v6b0 := chk6 (tab:=v6b0) (by decide +kernel)
+def j7 := hybridNode acts v6b0 db6 6
+theorem chk7 {tab : MapTree PlanNode} (h : tab.all j7=true) : Consistent target raw 7 tab := hybridLevel (T:=target) (raw:=raw) (k:=6) (db:=db6) (acts:=acts) (prev:=v6b0) (tab:=tab) v6b0Ok db6Ok h
+theorem br7 {v l r} (h : j7 v=true) (hl : Consistent target raw 7 l) (hr : Consistent target raw 7 r) : Consistent target raw 7 (planBranch v l r) := hybridBranchOk (T:=target) (raw:=raw) (k:=6) (db:=db6) (acts:=acts) (prev:=v6b0) v6b0Ok db6Ok h hl hr
+def v7b0 := nd 13 0x1c02d76e78b26f837be95db6d55645ac8d24e7252c48f0c39df84ef770835b58d0b8b528a5e50fa771352169091638813b86bc15e000 33 0x60b82613575085922524524a34480e0ce9382193641522c178c5289ed6b4ea2ac2d2aaa8c3c926ca4a4000000012340024018cd61212c9b480f5eb462944d97ea7dd5c16edc2684b24924924800004d32344803198c2484f66881ebd60c5289a92a1eb61d2800000d13de426904102a3d78c56a513ebfa6629b961a5dc8d88da200000000000000006231d4c0fee4805578c54a5132da12a00404a8f66bc622046a12a21dc2292547af18a53a2031a66bba28e802280000320a01c91c2606f76802abc6294c8994e38984316547af18a52220514465b868e8132800004643b9e9d14900a8f5e314a444fdedc16365f5865a6800024d008580361000020563581a09ccf103da8c5288b370d6059538f0a585a2002a6000000000400000172800001a60a941ebc629446a2b0b0271e32ade2cd5c68800c1be2004004982a3d78c12a511a89c69ab637ee0cb880080001b2812007c6b2901209a607af18294a234f6050f4956c49802c8000f900000000000000207ca4a6806902a3d78c5288cbd7f605535f50f5ed247f07636c04080b0c0000000000000103e521248b481520bc6294461ef6c072dc349ba8006480a001813c2f04220882a3d78c5288bbdd373dc938d35491bb430a36c1440003834940cd66d00547af189d1187b1a71a34704200244b3b4985da00a8f5e3111c30f85e37e9dc15855469000041400000048d0001000ba604905bd11e07b518214a26a22f3ab671b00bb1036c200020001c19f2000306d82a3d78d18a513e377d74dedd9859249289208248049a492200170c0000000000080002610017a32c141ebc5a944da9e296ed984aaaaa29aa200aae501108e12207a32c131ebc62944d8de29a67859b57c6a8555000000000089a440150ceb20278a2c151cbc62944d8ae6d9adcf90e1a6d25c0000012d1200000000000190ce12023986c155e3148644ddae995f5804af28aa00000000072470901385b60aaf18a42a269c794a6af5ac0b224a3092492d94492d2449240c4630981ac9b607af14254a26beaa8c7e9a9c6f536c00240e00dd60012060840800000713104c0d6c0b03d78b52880b68f86d5578e8b461a4924924916130905a249200b66109a93c5b40aaf181111d6e0bc9ceac6f2b7ebc4f34944924925ac8924db692205f308c20ceed905578c0888e361b38d3da257459c8030880119ace5a4006d82a3d78c4408d3f054f6fdbe7065c08400000000000006da2000062339480964db05578c0888d35994951a3a42490001e279c04022da0547af181d1187
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v7b0Ok : Consistent target raw 7 v7b0 := chk7 (tab:=v7b0) (by decide +kernel)
+def v7b1 := nd 13 0xc8de05ef6574db23548697935c97bc7d231f0937c939fdaf4d15658312d67ea3e49da110e085e425a8ea06862de0e903280ca000 32 0x14a51343d084b94030800000200000000034661208328151ee992f18a51450744d0f4350858ca440060c00000200000000034621248208151ec97ae18a51421a43b8241cabc1ec8629446214938984312547b65e314a5451585358fdc04e00228442400b08400000000000000260302fb1200f6abc629447deaaa6a71b1be8b80d154908c94924406c6000000000000001520b413998207b55e314a236e8788cc09032a3dbb218a51188b86e0ac2aaa8ad69c6dda6931550a1d95000c040804405340000000000000040d948492cc003daaf18a5118753c24688828f64bc60a5288c45ad514e36bda45808610201e30000000000000040d9484926d203d7ad18a51187538a0590c5951ebc62b5288c45f938deb7d5f17b1a901c2cb00000001148800543380e886cdb1007b018a5134e38bdeb8ce2b7d1a4807528c044120800000002c98d244476658804578c5289b55d4314bc6faa84db6db6dbadb4db6180036d98d1006b3084c01e6ca0f47af18a5135b19d6a75eebfaf5a47934da4a6b2369251369102998c2606f76c076bc60a528992a21dc220e55e0f5e31498030b684a801452a3db3318a510285b42540082951ecd78c5294145eb935f138d35581a4924984924d521253409240006435808096cdb03dab318a5135bbeddeb4612aea2a00940988000002200000000241213da2280f72bc60b5289f50d4eddbea8c2d1a49240048000000440361100653184c0de8ca03dc2f18a5137bd7d535edd8c59248a480412004493491000b26209c1bd99207b75e2d4a26c6f6fa6af5fa6c635b68005b6da0000071a205130000008000000002900809e88903daaf182d4a279c6f1b1ab0bd4b80024a0610400203b300000200000000009a4b4888c903daaf18a51027ac321c2e9aaa8bb0000001206110410009460000000000000201309810d81207b55e314a202f78ea7afdbb585a469b49249249362c91269b85a440ca630981bdd9007b45e314a265b425400819524cd78c12a51421a032c241ca8f66bc6290e8a302c1f7c9c6f32c92012468809cc0000000010000003f92021836c1524cd78c5289f0abeb02c1f0d2c928d220008cc0000000010000003f92021936c1522cd78c5289d6d0950020a547b35e254a2050b684a801451ecd78c14a51028
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v7b1Ok : Consistent target raw 7 v7b1 := chk7 (tab:=v7b1) (by decide +kernel)
+def v7b2d := ne 0xe93a6bd69aa7afa355449b492692249004130000000004000000dc4809608b03d9af182d4a27
+def v7b2 := planBranch v7b2d v7b0 v7b1
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v7b2Ok : Consistent target raw 7 v7b2 := br7 (v:=v7b2d) (by decide +kernel) v7b0Ok v7b1Ok
+def j8 := hybridNode acts v7b2 db6 7
+theorem chk8 {tab : MapTree PlanNode} (h : tab.all j8=true) : Consistent target raw 8 tab := hybridLevel (T:=target) (raw:=raw) (k:=7) (db:=db6) (acts:=acts) (prev:=v7b2) (tab:=tab) v7b2Ok db6Ok h
+theorem br8 {v l r} (h : j8 v=true) (hl : Consistent target raw 8 l) (hr : Consistent target raw 8 r) : Consistent target raw 8 (planBranch v l r) := hybridBranchOk (T:=target) (raw:=raw) (k:=7) (db:=db6) (acts:=acts) (prev:=v7b2) v7b2Ok db6Ok h hl hr
+def v8b0 := nd 14 0xb25aaeba6de83a9ad65d9928a32d879e0727c49d7d707daca652d7f059ad5104ed12624428fa039d4d5f2f60adb26e483e1ac052e0eb02a90478000 34 0x15152779de35d629d461b50a672082722300000060050000000033222255000214321000000033902130069b48151ebc6295089f2fbc693a6b4cb9271b9fa84e66608700c0086666666666e66666666666600ee660c0a80466422006f2042046e36882a3d78c529d13d19b6de338dea58200100c0011002040120c00000a0000000002673d3a0968151ebc6294a88145e37af61a6d19581b40145801249200600600408200200000000238c000002000000000265313f0968151ebc6294a89ec0bd74dac29e2c844985224000024924c20824b2482492514492414060000000008000001f0909288b60a8f5e314a344f83561868e8ab2a00000000000000964f880381eb40a8f66314a23cf49d354161b7d174124900482100000c00000001040c0080040248c69b031b960151ebc6294485f5ffb693a0bafbe8da0924807440800000000006184004002010c600000008000000013a801fdcb00a8f5e314a240f78edf5d65b86ce269124c329a89262691240140c4000080000000002773d3a2920151ebc62944781469989e75afe1b389aa95a4924929248924924928c2c9249288218c4000000000000002f5303fb920155e314844479eb0b4b5f9c776cb4d80d80006d81406cc0c20000c20401c4c400000000000000275303fb9200f5e305294479ef1a0a71aeb0dd16aacb68c4c0838908800183000800028a881200000008999108800000001908309a9305a40a8f5e314a23af64535b6ce34158dbf5e28920d36d34975124920f56d28924d929249244804d98c6d06476882a3d78c5288e3d3538e1b606fdbe53c7cc5af100062800501b0638000006db000489000270d652024134c151ebc6294469e90a1e71b3284a4a98a351079064009600da1240006d24080001d4c0000000008000103ed01008b4815283d78c5288c45455d5735bd0f4155538a2926f20924e26d89a248028980000000000000207de426904102a3d78c10a51188b72b0b4a9aa36aaa8a714492d12412ba4493ab4894492236da448041180000000000000206ca424976901ebc60a5288c3e0f79d5196e1b389b6d26da4db75245370c4db6d1032980000002000000807c2f04220882a3d78c5288b018b732f9c6b0cb4b80d36200db00001b903000003081007730000000400000000d85a09c4d103d78c14a51167a0b07c330aa12aec3f0946fa0000b036db6020409064000000000000201508800cc360a911ebc62944063099c693a6aedaeaaa3e6401400180001040c000000000000165020100027cce13031826c151ebc6095289f14a4ef3a0acc9c77cdf91b6ee8e39246db6eb6db6db6ffb5b6dbba2b2368900a7338c00082db0547af18a43a27c7e71c370927800028800aa228010080a040000000000000201709810cc360a915e314a202f49e2779e2338de387d08892356491593e142920610205a31a4808e6db0548af18a51350549d3590e1b7d1a4125680902280108001400000021030020010098300000004000000009a4008665b0547af18a51037c2e93d36bdbd67135b6cd8592602d1a646d120553384809e2db05482f18a513641415eb5461a5918c0000000000012490000000002040fa6719c900cb60a8f5ea510202f38e759b699605738d9e486492492492492400031896ec689240208c0000000000000102eb2037822c155e304290889e71c2e80c6f53ac2aa3c83010010c18a0080000000000369000004000953000000000000004098480de08b03d78c14214a27aa33acdaf4c870d9c4f64ac2492494924492492492892c9249288224c0000000000000402e13021986c155e314844405e71cb6dced69aac2f53ec00000336208037a8000103002000001008930000020000000000984b488adb03d78c14a51027a231fbd671a8cbb65b2da3180186000d96d1200194c612037a22c0f5e305a944d38da55864385d35551f6180000300000006e51000000c2040000000248c0000000000000402613021b86c0f5e305294405e71a3684aa2aa2e300000000000049241000000001020793794c4824930547af18a4c017
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v8b0Ok : Consistent target raw 8 v8b0 := chk8 (tab:=v8b0) (by decide +kernel)
+def v8b1 := nd 14 0xadbaa36a2e673796ba4618c6a1b481c1f07771dc906ce99dd61b16ea565144c4d1126043c4f853980d193010ac526048111acc53b0f2c2740528000 34 0x271c7ea11c65555555554111550555015c80000000000200002213207b328407e3d78c5289f11a6b1fb909115d555554111550555595017480000000000000202210227932440783d78c5289e71a22f1d3750b76faa31105d25aa4944924800100024034ca200f460000010000000001309993d194200f74bc62944f444e378df54d5bb631e49649649246948a4020900128924d2448044980000000000040004d270476648803dbaf18a513f4738de784d35a85f54f236db6df6dbd5b6e36db0186c00db4d9440218c0000000010000003f12025932c401ecd78c5289e87a12a1a8a98a2e923edc7830c36ec7236d0204d300000000000a0040cc484126d2055f8f5e314a231146d0950d454c517491f8f06186dbae46da0408e600000000000400819290824da40abe1ebc62944622a2b92849c69aaf6923dbb0c057440eda001200026810331800000000000006064a066936802af07af18a51188a4287a128caae71a34f8c331436246da040022180000040000000206ca426916902a3dd2f18a51188a42c6b0e849c69aa34f461a8a2a01b16d80001b2880001a4c00000000000201036d2130bb40151edd78c5288c456138d3d56d5d601b01d1000200db01b440128c0000000010000003f12024134c151ecd78c5288d4523555614f55b421a4ea6e2402493081020980000000020000207e2424926902a3d9af18a51188a4690a7e9ea6271a10fb77326c2db6d80db400040ac60000000002000081b3909249840a8f64bc6294462290a2a87a128ca2e71a351b1c61400c30d891b681005330000008000000040d9c84d22920547af5c314a231138df579dbb66160a209249200c452010412400092692489008c30000000002000000ba4080e8cb100a0f5e314a27bd71fa6a71aa2fa3480552480122104800000000000408308004024cc0000000000000402e13221b02c401ebc6294405efaa0abac8707abb0d3ede7534d000010061844002b18000000000040080543600330d02afc7af18a510189c721c7eeac80ba4924d46124928da49249102e180000000000000c0542246330c82af07af18a51018a4e71d6b4dbc758a10f369aab2616ad85120da040ac630981bddb00abb5e314a26c830daeafa25435429880004000000492284c4d565a0547ba5ea51017d3271d1f3ac368cad4f01e01b00b3492400000000044d1200ec6000001000000000130981bc5b40aba5e3148444f38e1bc16999d58d809e0200a3892400000000000ac691200e660000000000010001349819ddb20ab75e3148444f637697ace37896012410328000101c980000100000010004c67a6456482a3db2f18a51028c029ca6af1bd6c936db6dbadb6da6db0db6036c36006d36dc6da201306319c195d920a8f6cbc62944f406234d6a76edc3389edb6db068c5b04608b6081a040c66309013d99207b55e314a26bcf26c1e71b00bb6038080c4823011040005330000000006000000fe400060db054a0f66bc6294514d58138d095756069400001408ddb1b440004e30000000004001000fc4808609b0547b35e304a9451bdd3d86d5d7ace35d5348cdfc9a6f2cad0200dc6c204a2066300000200040000009ccb4800db0547b35e314a205156df57ad61934e34d61a8827d250040041040c2200150c0000000010000403e12021906c151ecd78c52880c64d55705a64e34f5807927002c64005124800000000000000003f980000000020000005e2404b26d82acd78c521113deb9353556ce3581a31000052d80000183202da200000000040980000000020000006e2404b26d81ecd78c14a513d014bd314d4e34250a7db79b75b6db71b6e36db01b61b00371b6c3651009e359d80924cb0547b25e314a27b0271d36adbd6b0350d80030280016c0b446d10000002001eccf121358368151ec578c5289f07a0aae9c70dc24d600000090092480c200102a180000200000000805c2704320c82a3d82f18a51018
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v8b1Ok : Consistent target raw 8 v8b1 := chk8 (tab:=v8b1) (by decide +kernel)
+def v8b2d := ne 0x271bcaf4ab6f5a10db6db6db6eb6db6db2d96db71b60b6db6c3610209b33a4e0864d90547b05e314a27
+def v8b2 := planBranch v8b2d v8b0 v8b1
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v8b2Ok : Consistent target raw 8 v8b2 := br8 (v:=v8b2d) (by decide +kernel) v8b0Ok v8b1Ok
+def j9 := hybridNode acts v8b2 db6 8
+theorem chk9 {tab : MapTree PlanNode} (h : tab.all j9=true) : Consistent target raw 9 tab := hybridLevel (T:=target) (raw:=raw) (k:=8) (db:=db6) (acts:=acts) (prev:=v8b2) (tab:=tab) v8b2Ok db6Ok h
+def v9b0 := nd 13 0x50f65671397bcb7e18fcaa54979e64c2e48f18c862c198000 15 0x3a7d3671a8c985d80000076500d48612227b32c401ebc62944da6d2788d7579de358ce28b6db45bbdd6ddadbaa76e169655b6c68104398000000000040000442600f36d02afc7af18a513d2788d35a6de3754e27b6d16dbb5b754edc2d2cab6dc2eb1a041026000000000000010110811bcdb20abc1ebc62944f4452978e9b5651f96d055d4e2a94949114c039111311111120a81021910a090990081528000001000000000130989bc5b40a8f74bc62944f4458b78d35a6d0564ce288bae92f044924a4c108d292a4908d2207e300000000000080009a4e0ceed90547b75e314a27a22afa6b4daea859c4f25866b60960125023928023224518408204c0000000010000003f12025936c151ecd78c5289f65d9314cb756a12939c682a034d5c800051bc802cc980029cac281bab28080820181000080170820000000000000013a981fdc900a8f5e314a23cf51d2338d05425266b6b95b8ddb6db6dacb2cbb6dac18d90d1043980000000000000206ca424936902a3d78c5288c3e6179e5b51d27414e3a6a2082010de009241249350053208206004002012660000000800000001b0b41389a20a8f5e314a22cfa6e2349de7415a1389eaadb424b5892492b50b4b4ad490b10691044980000000010000005d2000716d82a507af18a513d275c5018a505a6deb38a292443295557409c124caa9431a4ca091042980000000000000205d6406f04582a3d78c10a513deb51ef738de3499a485c449b2492490b48d52492105a4424410e6000004000000000131969105b60a8f5e314a204f855054262338d4b7add6886f178e24f65e2c179dccd6414e36d9091045980000000000000805c2604330d82a3d78c52880bce351e2238502a8000552806a4709013cdb60aaf18a42226a0b11b72712556545225506520704309013ddb607af18294a26
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v9b0Ok : Consistent target raw 9 v9b0 := chk9 (tab:=v9b0) (by decide +kernel)
+def j10 := hybridNode acts v9b0 db6 9
+theorem chk10 {tab : MapTree PlanNode} (h : tab.all j10=true) : Consistent target raw 10 tab := hybridLevel (T:=target) (raw:=raw) (k:=9) (db:=db6) (acts:=acts) (prev:=v9b0) (tab:=tab) v9b0Ok db6Ok h
+def v10b0 := nd 1 0x0 1 0xa0288a768e9c4b4013010052041088400040ac6309013cdb60a8f5e314a26
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem v10b0Ok : Consistent target raw 10 v10b0 := chk10 (tab:=v10b0) (by decide +kernel)
+def rootNode : PlanNode := ⟨[],ps 0x10020012f,codes 10 0 0x0⟩
+set_option maxRecDepth 65000 in
+set_option maxHeartbeats 0 in
+theorem lower : Lower raw target 11 := root_plan (T:=target) (raw:=raw) (k:=10) (db:=db6) (tab:=v10b0) (acts:=acts) v10b0Ok db6Ok rootNode (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+end t1_16_22
+
+namespace MixedCase
+open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
+open MonoFront64141 MonoSlice64141
+def fn (x : Fin 6 → Bool) := (16927035114738215040 : Nat).testBit (tableIndex x)
+def witness : Circuit := ⟨[⟨.and, [0,1]⟩, ⟨.and, [1,2]⟩, ⟨.or, [2,4]⟩, ⟨.and, [2,5]⟩, ⟨.or, [3,4]⟩, ⟨.and, [0,10]⟩, ⟨.or, [3,9]⟩, ⟨.or, [7,11]⟩, ⟨.and, [8,12]⟩, ⟨.or, [6,14]⟩, ⟨.and, [13,15]⟩],16⟩
+theorem upper : HasCircuitSize 6 fn 11 :=
+  ⟨witness,by simp [witness,FanInTwo],by decide,by decide +kernel⟩
+def mRows : List Nat := [11, 14, 13, 7, 25, 19, 38, 53, 22, 21, 41, 35, 37, 58, 49, 60, 11, 11, 11, 11, 11, 11, 11, 11, 11]
+def mSample (r : Row) (i : Fin 6) := (mRows.getD r.val 0).testBit i.val
+def mInput : List W := [33513149, 33499499, 37838, 33530903, 58288, 64704]
+theorem evInput : ∀ r : Row, mInput.map (fun w => obs w r)=List.ofFn (mSample r) := by decide +kernel
+theorem evOutput : ∀ r : Row, obs t1_16_22.target r=fn (mSample r) := by decide +kernel
+theorem supplies : mInput.all (numAvail t1_16_22.raw)=true := by decide +kernel
+theorem monoLower (C : Circuit) (mono : Monotone2 C) (ev : ∀ x, C.eval (List.ofFn x)=fn x) : 11 ≤ C.size := by
+  let roots := t1_16_22.raw.map obs
+  have carry : ∀ w ∈ mInput.map obs, MonoContract64141.Avail roots w := by
+    intro w hw
+    obtain ⟨v,hv,rfl⟩ := List.mem_map.mp hw
+    exact numAvail_sound (List.all_eq_true.mp supplies _ hv)
+  have lg : ∀ g∈C.gates,legal g := by intro g hg;simpa [legal] using mono g hg
+  obtain ⟨st,hs,ho⟩ := circuit_reach_aux (p:=0) (roots:=roots) rfl carry C.gates lg
+  have last := rd_available ho C.output
+  have eq : rd (C.gates.foldl wireStep (mInput.map obs)) C.output=obs t1_16_22.target := by
+    funext r
+    rw [←eval_rd,eval_scan,List.map_map]
+    change C.eval (mInput.map (fun w => obs w r))=_
+    rw [evInput,evOutput]
+    exact ev _
+  exact t1_16_22.lower _ st (by simpa [roots,PEqualNP.CircuitLowerBounds.Circuit.size] using hs) (eq ▸ last)
+end MixedCase
+
 namespace GraphWideHeader
-
-
 
 open PEqualNP.CircuitLowerBounds
 abbrev Row := Fin 256
@@ -1000,26 +4124,6 @@ lemma lower_slice {roots other : List Nat} {T G : Nat}
     exact Nat.le_add_right _ _
   have := hbound
   omega
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma lower_count {roots : List Nat} {T : Nat}
-    (hT0 : T ≠ 0) (hTlt : T < 2^256) (hTb0 : T.testBit 0 = false)
-    (hR : ∀ a ∈ roots, a < 2^256 ∧ a.testBit 0 = false)
-    (singles : Finset Nat) (ess : ∀ a ∈ singles, Essential T roots a) :
-    Lower roots T (singles.card - 1) := by
-  intro p bank hr ha
-  have hnormT : normPack (obs T) = T := normPack_eq_of_obs hTlt hTb0
-  have hm : T ∈ bank.map normPack := by
-    have h1 := (avail_normPack ha).resolve_left (by rwa [hnormT])
-    rwa [hnormT] at h1
-  obtain ⟨k, S, hk, run, sub⟩ := reach_to_live_sub hr (T := T) (k := 0) (S := {T}) ⟨rfl, hT0⟩ (by simpa using hm)
-  have hmap : (roots.map obs).map normPack = roots := by
-    rw [List.map_map]; conv_rhs => rw [← List.map_id roots]
-    exact List.map_congr_left fun a ha' => normPack_eq_of_obs (hR a ha').1 (hR a ha').2
-  rw [hmap] at sub
-  have hsub : singles ⊆ S := fun a ha' => raw_required run roots a sub (ess a ha')
-  have hle := (Finset.card_le_card hsub).trans (live_size run)
-  omega
 def VAR (i : Nat) : Nat :=
   match i with
   | 0 => 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -1626,26 +4730,6 @@ lemma carry_of {swaps roots1 T1 roots2 T2 L} (ok : carryOK swaps roots1 T1 roots
   have hcov' : ∀ a ∈ roots1, Avail (roots2.map obs) (restrictW (permRow swaps) (obs a)) := fun a ha =>
     freeIn_sound (permWord_eq_renameW swaps hsv a (hR1' a ha).1 ▸ hcov a ha)
   simpa using lower_slice p1a p1b p1c hR1' p2a p2b p2c (permRow swaps) heq' hcov' ∅ (by simp) (by simp) L hL
-def countCheck (roots : List Nat) (T L : Nat) (essPairs : List (Nat × Nat × Nat)) : Bool :=
-  checkProper T && checkRoots roots &&
-    decide (essPairs.map Prod.fst).Nodup &&
-    essPairs.all (fun e => checkEss1 T roots e.1 e.2.1 e.2.2) &&
-    decide (L ≤ essPairs.length - 1)
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma count_of {roots T L essPairs} (ok : countCheck roots T L essPairs = true) :
-    Lower roots T L := by
-  simp only [countCheck, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ok
-  obtain ⟨⟨⟨⟨hT, hR⟩, hnd⟩, hess⟩, hle⟩ := ok
-  have ⟨p1, p2, p3⟩ := checkProper_sound hT
-  have hR' := checkRoots_sound hR
-  have hl := lower_count p1 p2 p3 hR' (essPairs.map Prod.fst).toFinset (fun a ha => by
-    obtain ⟨⟨v, r, s⟩, hm, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp ha)
-    exact checkEss1_sound (hess (v, r, s) hm))
-  have hcard : (essPairs.map Prod.fst).toFinset.card = essPairs.length := by
-    rw [List.toFinset_card_of_nodup hnd, List.length_map]
-  rw [hcard] at hl
-  exact fun p bank hr hav => hle.trans (hl p bank hr hav)
 def liftCheck (z o : Nat) (roots : List Nat) (T : Nat) (other : List Nat) (G : Nat)
     (essPairs : List (Nat × Nat × Nat)) : Bool :=
   checkProper T && checkRoots roots && checkProper G &&
@@ -2495,163 +5579,6 @@ lemma lower_of_forestBT {roots T cap} {topBks : BT (List (List Nat))} {essPairs 
     exact btAll_get hTop (fun _ h => (List.not_mem_nil h).elim) _ _ (List.contains_iff_mem.mp hRoot)
   rw [sortNats_toFinset] at hImp
   exact lower_of_impossible p1 p2 p3 hR' hEss' hImp
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma checkNodesBT_mem {W : BT Decor} {raw pos neg T poolTable autosTable prevBks k nodes}
-    (hT : T < 2^256) (gp : goodPairs T pos neg)
-    (hW : btAll (fun x => faithful pos neg x ∧ x.1 < 2^256) W)
-    (hPoolTable : btAll (fun o => ∀ c, o = some c → ValidPool raw T c) poolTable)
-    (hAutos : btAll (fun sw => swapsValid sw = true ∧ permWord sw T = T) autosTable)
-    (hPrev : btAll (fun bk => ∀ xs ∈ bk, Impossible T (k - 1) xs.toFinset) prevBks)
-    (hNodes : checkNodesBT W T (fullMask pos.length) poolTable autosTable prevBks k nodes = true) :
-    ∀ ns ∈ nodes, Impossible T k (nodeValsBT W ns).toFinset := by
-  intro ns hns
-  unfold nodeValsBT; rw [sortNats_toFinset]
-  exact checkNodeBT_sound hT gp hW hPoolTable hAutos hPrev (List.all_eq_true.mp hNodes ns hns)
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma forall_append {α : Type} {P : α → Prop} {l1 l2 : List α}
-    (h1 : ∀ x ∈ l1, P x) (h2 : ∀ x ∈ l2, P x) : ∀ x ∈ l1 ++ l2, P x := by
-  intro x hx; rcases List.mem_append.mp hx with h | h; exact h1 x h; exact h2 x h
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma buildBucketsBT_of_mem {W : BT Decor} {T k nodes}
-    (hmem : ∀ ns ∈ nodes, Impossible T k (nodeValsBT W ns).toFinset) :
-    btAll (fun bk => ∀ xs ∈ bk, Impossible T k xs.toFinset) (buildBucketsBT W nodes) := by
-  unfold buildBucketsBT
-  have hinit : btAll (fun bk => ∀ xs ∈ bk, Impossible T k xs.toFinset) (BT.empty : BT (List (List Nat))) := trivial
-  generalize (BT.empty : BT (List (List Nat))) = acc at hinit ⊢
-  induction nodes generalizing acc with
-  | nil => exact hinit
-  | cons ns rest ih =>
-    apply ih (fun x hx => hmem x (List.mem_cons_of_mem _ hx))
-    apply btAll_update hinit (fun _ h => (List.not_mem_nil h).elim)
-    intro b hb ys hys
-    split at hys
-    · exact hb ys hys
-    · rcases List.mem_cons.mp hys with rfl | hys'
-      · exact hmem ns (List.mem_cons_self ..)
-      · exact hb ys hys'
-def buildPoolsSubBT (pdepth : Nat) (W : BT Decor) (raw : List Nat) (slices : BT (Option (Nat × Nat)))
-    (pspecs : BT (Option PoolSpec)) (used : List Nat) : BT (Option BoundPool) :=
-  used.foldl (fun acc pIdx =>
-    match btGet none pspecs pIdx with
-    | none => acc
-    | some (slIdx, chIdxs) =>
-      match btGet none slices slIdx with
-      | none => acc
-      | some (dom, lb) =>
-        let cs := chIdxs.map fun (op, ia, ib) => (op, (btGet (0, 0, 0) W ia).1, (btGet (0, 0, 0) W ib).1)
-        btSet pdepth acc pIdx (materialize raw cs dom lb)) BT.empty
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma buildPoolsSubBT_sound {pdepth} {W : BT Decor} {raw T} {slices : BT (Option (Nat × Nat))}
-    {pspecs : BT (Option PoolSpec)} {used : List Nat}
-    (hSlices : btAll (fun o => ∀ p, o = some p → Slice raw T p.1 p.2) slices) :
-    btAll (fun o => ∀ c, o = some c → ValidPool raw T c) (buildPoolsSubBT pdepth W raw slices pspecs used) := by
-  unfold buildPoolsSubBT
-  have hinit : btAll (fun o => ∀ c, o = some c → ValidPool raw T c) (BT.empty : BT (Option BoundPool)) := trivial
-  generalize (BT.empty : BT (Option BoundPool)) = acc at hinit ⊢
-  induction used generalizing acc with
-  | nil => exact hinit
-  | cons pIdx rest ih =>
-    apply ih
-    dsimp only
-    cases hps : btGet none pspecs pIdx with
-    | none => simp only [hps]; exact hinit
-    | some spec =>
-      cases hsl : btGet none slices spec.1 with
-      | none => simp only [hps, hsl]; exact hinit
-      | some sl =>
-        simp only [hps, hsl]
-        apply btAll_set hinit
-        intro c hc
-        exact materialize_sound (btAll_get (d := none) hSlices (fun _ h => by simp at h) spec.1 sl hsl) hc
-
-def dualRow (r : Row) : Row := ⟨(r.val ^^^ 255) % 256, Nat.mod_lt _ (by decide)⟩
-
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma map_available (f : Row → Row) {b c : List Wire}
-    (cover : ∀ w ∈ b, Avail c (restrictW f w)) {w : Wire} (hw : Avail b w) :
-    Avail c (restrictW f w) := by
-  rcases hw with hb | ⟨bit,rfl⟩ | hi
-  · exact cover _ hb
-  · exact Or.inr (Or.inl ⟨bit,rfl⟩)
-  · have h : Avail c (invW (restrictW f w)) := cover _ hi
-    simpa only [invW_inv] using avail_inv h
-
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma map_reach (f : Row → Row) {R S : List Wire}
-    (cover : ∀ w ∈ R, Avail S (restrictW f w)) {p b} (hr : Reach R p b) :
-    ∃ c, Reach S p c ∧ ∀ w ∈ b, Avail c (restrictW f w) := by
-  induction p generalizing b with
-  | zero =>
-    have hb : b = R := hr
-    exact ⟨S,rfl,hb.symm ▸ cover⟩
-  | succ p ih =>
-    obtain ⟨op,b,a,d,prev,ha,hd,rfl⟩ := hr
-    obtain ⟨c,hc,hmap⟩ := ih prev
-    let w := comb2 op (restrictW f a) (restrictW f d)
-    have eq : restrictW f (comb2 op a d) = w := by cases op <;> rfl
-    refine ⟨w :: c,⟨op,c,_,_,hc,map_available f hmap ha,map_available f hmap hd,rfl⟩,?_⟩
-    intro t ht
-    rcases List.mem_cons.mp ht with rfl | hold
-    · rw [eq]
-      exact Or.inl List.mem_cons_self
-    · exact avail_cons w (hmap t hold)
-
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma dualLower {roots : List Nat} {T G L : Nat}
-    (hvars : ∀ r : Row, roots.all (fun a => decide (obs a (dualRow r) = !(obs a r))) = true)
-    (hgoal : ∀ r : Row, (!(obs T (dualRow r))) = obs G r)
-    (prior : Lower roots G L) : Lower roots T L := by
-  intro p bank hr hav
-  have maps (w : Wire) (hw : w ∈ roots.map obs) : Avail (roots.map obs) (restrictW dualRow w) := by
-    obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hw
-    have eq : restrictW dualRow (obs a) = invW (obs a) :=
-      funext fun r => of_decide_eq_true (List.all_eq_true.mp (hvars r) a ha)
-    rw [eq]
-    exact avail_inv (Or.inl (List.mem_map.mpr ⟨a,ha,rfl⟩))
-  obtain ⟨c,hc,hmap⟩ := map_reach dualRow maps hr
-  have eq : invW (restrictW dualRow (obs T)) = obs G := funext hgoal
-  exact prior p c hc (eq ▸ avail_inv (map_available dualRow hmap hav))
-
-def identifyRow (z o i j : Nat) (r : Row) : Row :=
-  let mask := if r.val.testBit i then 1 <<< j else 0
-  ⟨((fixRow z o r).val &&& (255 ^^^ (1 <<< j)) ||| mask) % 256, Nat.mod_lt _ (by decide)⟩
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma mappedSlice {f : Row → Row} {raw R : List Nat} {T G D L : Nat}
-    (proper : checkProper G = true) (inDomain : ∀ r : Row, D.testBit (f r).val = true)
-    (covered : raw.all (fun v => freeIn R (renameW f v)) = true)
-    (mapped : renameW f T = G) (bound : Lower R G L) : Slice raw T D L := by
-  have ⟨g0,glt,gb0⟩ := checkProper_sound proper
-  refine ⟨f, R, inDomain, fun a ha => freeIn_sound (List.all_eq_true.mp covered a ha), ?_, ?_⟩
-  · rw [← obs_renameW, mapped]
-    exact obs_not_const g0 glt gb0
-  · rw [← obs_renameW, mapped]
-    exact bound
-
-def evalInput (r : Row) : Fin 8 → Bool := fun i => r.val.testBit i.val
-def packInput (x : Fin 8 → Bool) : Row :=
-  ⟨(x 0).toNat + 2 * (x 1).toNat + 4 * (x 2).toNat + 8 * (x 3).toNat +
-    16 * (x 4).toNat + 32 * (x 5).toNat + 64 * (x 6).toNat + 128 * (x 7).toNat, by
-    have h0 := Bool.toNat_le (x 0); have h1 := Bool.toNat_le (x 1); have h2 := Bool.toNat_le (x 2)
-    have h3 := Bool.toNat_le (x 3); have h4 := Bool.toNat_le (x 4); have h5 := Bool.toNat_le (x 5)
-    have h6 := Bool.toNat_le (x 6); have h7 := Bool.toNat_le (x 7); omega⟩
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 0 in
-lemma evalInput_packInput (x : Fin 8 → Bool) : evalInput (packInput x) = x := by
-  funext i
-  have h : ∀ (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) (j : Fin 8),
-      ((b0.toNat + 2 * b1.toNat + 4 * b2.toNat + 8 * b3.toNat +
-        16 * b4.toNat + 32 * b5.toNat + 64 * b6.toNat + 128 * b7.toNat).testBit j.val) =
-        ([b0, b1, b2, b3, b4, b5, b6, b7].getD j.val false) := by decide +kernel
-  have hi := h (x 0) (x 1) (x 2) (x 3) (x 4) (x 5) (x 6) (x 7) i
-  fin_cases i <;> simpa [evalInput, packInput] using hi
 
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
 
@@ -2727,220 +5654,31 @@ theorem circuit_lower_on_samples {n : Nat} {f : (Fin n → Bool) → Bool} (root
       (show Reach (roots.map obs) 0 (roots.map obs) from rfl) sup
   have lo := lb q w reach av
   omega
-def v1R : List Nat := varsOf 13
-def v1G : Nat := 0xfaa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0
-def v1Pos : List Nat := [9,12,5,5,12,9]
-def v1Neg : List Nat := [8,8,1,4,4,1]
-def v1Mask : Nat := fullMask 6
-def v1Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,45,36),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,30,24),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,51,3)]
-def v1Steps : List (Nat × Nat × Nat) := []
-def v1W : BT Decor := buildWiresBT 2 v1Base v1Steps
-def v1AutoList : List (List (Nat × Nat)) := [[],[(2,3)],[(0,2)],[(0,3)],[(2,3),(0,2)],[(2,3),(0,3)]]
-def v1Autos : BT (List (Nat × Nat)) := btOfList 3 v1AutoList
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1Pairs : goodPairs v1G v1Pos v1Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1BaseOk : ∀ x ∈ v1Base, faithful v1Pos v1Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1WOk : btAll (fun x => faithful v1Pos v1Neg x ∧ x.1 < 2^256) v1W := buildWiresBT_faithful v1BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v1G = v1G) v1Autos := btAll_ofList (autos_of (by decide +kernel))
-def v1SliceList : List (Option (Nat × Nat)) := []
-def v1Slices : BT (Option (Nat × Nat)) := btOfList 1 v1SliceList
-def v1Specs : List PoolSpec := []
-def v1Pools : BT (Option BoundPool) := buildPoolsBT 1 v1W v1R v1Slices v1Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v1R v1G p.1 p.2) v1Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v1R v1G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v1R v1G c) v1Pools := buildPoolsBT_sound v1SlicesOk
-def v1Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v1G (3 - 1) xs.toFinset) v1Empty := trivial
-def v1Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1Test3_0 : checkNodesBT v1W v1G v1Mask v1Pools v1Autos v1Empty 3 v1Block3_0 = true := by decide +kernel
-def v1Nodes3 : List NodeSpec := v1Block3_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1Check3 : checkNodesBT v1W v1G v1Mask v1Pools v1Autos v1Empty 3 v1Nodes3 = true := v1Test3_0
-def v1Bucket3 : BT (List (List Nat)) := buildBucketsBT v1W v1Nodes3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v1G 3 xs.toFinset) v1Bucket3 := buildBucketsBT_sound (by decide) v1Pairs v1WOk v1PoolsOk v1AutosOk v1EmptyOk v1Check3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v1Bound : Lower v1R v1G 4 := lower_of_forestBT (essPairs := [(VAR 0,4,5),(VAR 2,1,5),(VAR 3,1,9)]) (by decide +kernel) v1Bucket3Ok (by decide +kernel)
-def v2R : List Nat := varsOf 14
-def v2G : Nat := 0xfcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0
-def v2Pos : List Nat := [10,12,6,6,12,10]
-def v2Neg : List Nat := [8,8,2,4,4,2]
-def v2Mask : Nat := fullMask 6
-def v2Base : List Decor := [(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,45,36),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,30,24),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,51,3)]
-def v2Steps : List (Nat × Nat × Nat) := []
-def v2W : BT Decor := buildWiresBT 2 v2Base v2Steps
-def v2AutoList : List (List (Nat × Nat)) := [[],[(2,3)],[(1,2)],[(1,3)],[(2,3),(1,2)],[(2,3),(1,3)]]
-def v2Autos : BT (List (Nat × Nat)) := btOfList 3 v2AutoList
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2Pairs : goodPairs v2G v2Pos v2Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2BaseOk : ∀ x ∈ v2Base, faithful v2Pos v2Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2WOk : btAll (fun x => faithful v2Pos v2Neg x ∧ x.1 < 2^256) v2W := buildWiresBT_faithful v2BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v2G = v2G) v2Autos := btAll_ofList (autos_of (by decide +kernel))
-def v2SliceList : List (Option (Nat × Nat)) := []
-def v2Slices : BT (Option (Nat × Nat)) := btOfList 1 v2SliceList
-def v2Specs : List PoolSpec := []
-def v2Pools : BT (Option BoundPool) := buildPoolsBT 1 v2W v2R v2Slices v2Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v2R v2G p.1 p.2) v2Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v2R v2G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v2R v2G c) v2Pools := buildPoolsBT_sound v2SlicesOk
-def v2Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G (3 - 1) xs.toFinset) v2Empty := trivial
-def v2Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2Test3_0 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Empty 3 v2Block3_0 = true := by decide +kernel
-def v2Nodes3 : List NodeSpec := v2Block3_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2Check3 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Empty 3 v2Nodes3 = true := v2Test3_0
-def v2Bucket3 : BT (List (List Nat)) := buildBucketsBT v2W v2Nodes3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G 3 xs.toFinset) v2Bucket3 := buildBucketsBT_sound (by decide) v2Pairs v2WOk v2PoolsOk v2AutosOk v2EmptyOk v2Check3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v2Bound : Lower v2R v2G 4 := lower_of_forestBT (essPairs := [(VAR 1,4,6),(VAR 2,2,6),(VAR 3,2,10)]) (by decide +kernel) v2Bucket3Ok (by decide +kernel)
-def v4R : List Nat := varsOf 7
-def v4G : Nat := 0xe8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8
-def v4Pos : List Nat := [5,6,3,3,6,5]
-def v4Neg : List Nat := [4,4,1,2,2,1]
-def v4Mask : Nat := fullMask 6
-def v4Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,45,36),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,30,24),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,51,3)]
-def v4Steps : List (Nat × Nat × Nat) := []
-def v4W : BT Decor := buildWiresBT 2 v4Base v4Steps
-def v4AutoList : List (List (Nat × Nat)) := [[],[(1,2)],[(0,1)],[(0,2)],[(1,2),(0,1)],[(1,2),(0,2)]]
-def v4Autos : BT (List (Nat × Nat)) := btOfList 3 v4AutoList
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4Pairs : goodPairs v4G v4Pos v4Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4BaseOk : ∀ x ∈ v4Base, faithful v4Pos v4Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4WOk : btAll (fun x => faithful v4Pos v4Neg x ∧ x.1 < 2^256) v4W := buildWiresBT_faithful v4BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v4G = v4G) v4Autos := btAll_ofList (autos_of (by decide +kernel))
-def v4SliceList : List (Option (Nat × Nat)) := []
-def v4Slices : BT (Option (Nat × Nat)) := btOfList 1 v4SliceList
-def v4Specs : List PoolSpec := []
-def v4Pools : BT (Option BoundPool) := buildPoolsBT 1 v4W v4R v4Slices v4Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v4R v4G p.1 p.2) v4Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v4R v4G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v4R v4G c) v4Pools := buildPoolsBT_sound v4SlicesOk
-def v4Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v4G (3 - 1) xs.toFinset) v4Empty := trivial
-def v4Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4Test3_0 : checkNodesBT v4W v4G v4Mask v4Pools v4Autos v4Empty 3 v4Block3_0 = true := by decide +kernel
-def v4Nodes3 : List NodeSpec := v4Block3_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4Check3 : checkNodesBT v4W v4G v4Mask v4Pools v4Autos v4Empty 3 v4Nodes3 = true := v4Test3_0
-def v4Bucket3 : BT (List (List Nat)) := buildBucketsBT v4W v4Nodes3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v4G 3 xs.toFinset) v4Bucket3 := buildBucketsBT_sound (by decide) v4Pairs v4WOk v4PoolsOk v4AutosOk v4EmptyOk v4Check3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v4Bound : Lower v4R v4G 4 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 2,1,5)]) (by decide +kernel) v4Bucket3Ok (by decide +kernel)
-def v5R : List Nat := varsOf 11
-def v5G : Nat := 0xee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88
-def v5Pos : List Nat := [9,10,3,3,10,9]
-def v5Neg : List Nat := [8,8,1,2,2,1]
-def v5Mask : Nat := fullMask 6
-def v5Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,45,36),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,30,24),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,51,3)]
-def v5Steps : List (Nat × Nat × Nat) := []
-def v5W : BT Decor := buildWiresBT 2 v5Base v5Steps
-def v5AutoList : List (List (Nat × Nat)) := [[],[(1,3)],[(0,1)],[(0,3)],[(1,3),(0,1)],[(1,3),(0,3)]]
-def v5Autos : BT (List (Nat × Nat)) := btOfList 3 v5AutoList
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5Pairs : goodPairs v5G v5Pos v5Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5BaseOk : ∀ x ∈ v5Base, faithful v5Pos v5Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5WOk : btAll (fun x => faithful v5Pos v5Neg x ∧ x.1 < 2^256) v5W := buildWiresBT_faithful v5BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v5G = v5G) v5Autos := btAll_ofList (autos_of (by decide +kernel))
-def v5SliceList : List (Option (Nat × Nat)) := []
-def v5Slices : BT (Option (Nat × Nat)) := btOfList 1 v5SliceList
-def v5Specs : List PoolSpec := []
-def v5Pools : BT (Option BoundPool) := buildPoolsBT 1 v5W v5R v5Slices v5Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v5R v5G p.1 p.2) v5Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v5R v5G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v5R v5G c) v5Pools := buildPoolsBT_sound v5SlicesOk
-def v5Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v5G (3 - 1) xs.toFinset) v5Empty := trivial
-def v5Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5Test3_0 : checkNodesBT v5W v5G v5Mask v5Pools v5Autos v5Empty 3 v5Block3_0 = true := by decide +kernel
-def v5Nodes3 : List NodeSpec := v5Block3_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5Check3 : checkNodesBT v5W v5G v5Mask v5Pools v5Autos v5Empty 3 v5Nodes3 = true := v5Test3_0
-def v5Bucket3 : BT (List (List Nat)) := buildBucketsBT v5W v5Nodes3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v5G 3 xs.toFinset) v5Bucket3 := buildBucketsBT_sound (by decide) v5Pairs v5WOk v5PoolsOk v5AutosOk v5EmptyOk v5Check3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v5Bound : Lower v5R v5G 4 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 3,1,9)]) (by decide +kernel) v5Bucket3Ok (by decide +kernel)
-def v3R : List Nat := varsOf 15
-def v3G : Nat := 0xe880e880e880e880e880e880e880e880e880e880e880e880e880e880e880e880
-def v3Pos : List Nat := [13,14,14,13,11,14,7,7,11,7,13,11]
-def v3Neg : List Nat := [12,12,10,5,3,6,6,5,10,3,9,9]
-def v3Mask : Nat := fullMask 12
-def v3Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,4057,3736),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,3062,884),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,1775,235),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,3391,3335)]
-def v3Steps : List (Nat × Nat × Nat) := [(0,0,1),(0,0,2),(0,1,2),(0,4,5),(2,2,4),(2,3,7)]
-def v3W : BT Decor := buildWiresBT 4 v3Base v3Steps
-def v3AutoList : List (List (Nat × Nat)) := [[],[(2,3)],[(1,2)],[(1,3)],[(0,1)],[(0,2)],[(0,3)],[(2,3),(1,2)],[(2,3),(1,3)],[(2,3),(0,1)],[(1,2),(0,1)],[(1,3),(0,1)],[(1,2),(0,2)],[(2,3),(0,2)],[(1,3),(0,2)],[(1,3),(0,3)],[(2,3),(0,3)],[(1,2),(0,3)],[(2,3),(1,2),(0,1)],[(2,3),(1,3),(0,1)],[(2,3),(1,2),(0,2)],[(2,3),(1,3),(0,2)],[(2,3),(1,3),(0,3)],[(2,3),(1,2),(0,3)]]
-def v3Autos : BT (List (Nat × Nat)) := btOfList 5 v3AutoList
+
+def fields6 (v w n : Nat) := (List.range n).map fun j => (v >>> (w*j)) % (2^w)
+def unpack6node (r a b c : Nat) (v : Nat) : NodeSpec :=
+  let raw := (List.range r).filter (v.testBit ·)
+  let w := v >>> r
+  let nw := w % 16
+  let np := (w >>> 4) % 256
+  let na := (w >>> 12) % 32
+  let vals := w >>> 17
+  (raw ++ fields6 vals a nw, fields6 (vals >>> (nw*a)) b np, 0 :: fields6 (vals >>> (nw*a+np*b)) c na)
+def unpack6gate (w v : Nat) : Nat × Nat × Nat := (v%4,(v >>> 2) % (2^w),v >>> (2+w))
+def unpack6pool (s w v : Nat) : PoolSpec :=
+  let sel := v%(2^s)
+  let rest := v >>> s
+  (sel, (fields6 (rest >>> 6) (2+2*w) (rest % 64)).map (unpack6gate w))
+def v3R : List Nat := varsOf 7
+def v3G : Nat := 0xe8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8
+def v3Pos : List Nat := [5,6,3,3,6,5]
+def v3Neg : List Nat := [4,4,1,2,2,1]
+def v3Mask : Nat := fullMask 6
+def v3Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,45,36),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,30,24),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,51,3)]
+def v3Steps : List (Nat × Nat × Nat) := []
+def v3W : BT Decor := buildWiresBT 2 v3Base v3Steps
+def v3AutoList : List (List (Nat × Nat)) := [[],[(1,2)],[(0,1)],[(0,2)],[(1,2),(0,1)],[(1,2),(0,2)]]
+def v3Autos : BT (List (Nat × Nat)) := btOfList 3 v3AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3Pairs : goodPairs v3G v3Pos v3Neg := goodPairs_of (by decide +kernel)
@@ -2953,25 +5691,13 @@ lemma v3WOk : btAll (fun x => faithful v3Pos v3Neg x ∧ x.1 < 2^256) v3W := bui
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v3G = v3G) v3Autos := btAll_ofList (autos_of (by decide +kernel))
-def v3SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,4),some (subcubeFast 0 2,4),some (subcubeFast 0 4,4),some (subcubeFast 0 8,4)]
-def v3Slices : BT (Option (Nat × Nat)) := btOfList 2 v3SliceList
-def v3Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
-def v3Pools : BT (Option BoundPool) := buildPoolsBT 2 v3W v3R v3Slices v3Specs
+def v3SliceList : List (Option (Nat × Nat)) := []
+def v3Slices : BT (Option (Nat × Nat)) := btOfList 1 v3SliceList
+def v3Specs : List PoolSpec := []
+def v3Pools : BT (Option BoundPool) := buildPoolsBT 1 v3W v3R v3Slices v3Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Slice3 : Slice v3R v3G (subcubeFast 0 8) 4 := slice_fast_direct (zDead := 0) (qRoots := v4R) (qGoal := v4G) (by decide +kernel) v4Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v3Slice2 : Slice v3R v3G (subcubeFast 0 4) 4 := slice_fast_direct (zDead := 0) (qRoots := v5R) (qGoal := v5G) (by decide +kernel) v5Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v3Slice1 : Slice v3R v3G (subcubeFast 0 2) 4 := slice_fast_direct (zDead := 0) (qRoots := v1R) (qGoal := v1G) (by decide +kernel) v1Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v3Slice0 : Slice v3R v3G (subcubeFast 0 1) 4 := slice_fast_direct (zDead := 0) (qRoots := v2R) (qGoal := v2G) (by decide +kernel) v2Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v3SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v3R v3G p.1 p.2) v3Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v3R v3G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v3Slice0) (forall_cons (fun _ h => by cases h; exact v3Slice1) (forall_cons (fun _ h => by cases h; exact v3Slice2) (forall_cons (fun _ h => by cases h; exact v3Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
+lemma v3SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v3R v3G p.1 p.2) v3Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v3R v3G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v3R v3G c) v3Pools := buildPoolsBT_sound v3SlicesOk
@@ -2979,7 +5705,7 @@ def v3Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v3G (3 - 1) xs.toFinset) v3Empty := trivial
-def v3Block3_0 : List NodeSpec := [([3,4,5,6],[0,1],[0]),([0,1,2,9],[],[0])]
+def v3Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3Test3_0 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Empty 3 v3Block3_0 = true := by decide +kernel
@@ -2991,273 +5717,266 @@ def v3Bucket3 : BT (List (List Nat)) := buildBucketsBT v3W v3Nodes3
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v3Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v3G 3 xs.toFinset) v3Bucket3 := buildBucketsBT_sound (by decide) v3Pairs v3WOk v3PoolsOk v3AutosOk v3EmptyOk v3Check3
-def v3Block4_0 : List NodeSpec := [([1,2,3,4,5],[1,2],[0]),([0,1,2,3,7],[3],[0]),([0,1,2,3,8],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Test4_0 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket3 4 v3Block4_0 = true := by decide +kernel
-def v3Nodes4 : List NodeSpec := v3Block4_0
+lemma v3Bound : Lower v3R v3G 4 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 2,1,5)]) (by decide +kernel) v3Bucket3Ok (by decide +kernel)
+def v4R : List Nat := varsOf 11
+def v4G : Nat := 0xee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88ee88
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Check4 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket3 4 v3Nodes4 = true := v3Test4_0
-def v3Bucket4 : BT (List (List Nat)) := buildBucketsBT v3W v3Nodes4
+lemma v4Bound : Lower v4R v4G 4 := carry_of (swaps := [(2,3)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v5R : List Nat := varsOf 13
+def v5G : Nat := 0xfaa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0faa0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v3G 4 xs.toFinset) v3Bucket4 := buildBucketsBT_sound (by decide) v3Pairs v3WOk v3PoolsOk v3AutosOk v3Bucket3Ok v3Check4
-def v3Block5_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0,1,4,9])]
+lemma v5Bound : Lower v5R v5G 4 := carry_of (swaps := [(2,3),(1,2)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v6R : List Nat := varsOf 14
+def v6G : Nat := 0xfcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0fcc0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Test5_0 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket4 5 v3Block5_0 = true := by decide +kernel
-def v3Nodes5 : List NodeSpec := v3Block5_0
+lemma v6Bound : Lower v6R v6G 4 := carry_of (swaps := [(2,3),(1,2),(0,1)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v2R : List Nat := varsOf 15
+def v2G : Nat := 0xe880e880e880e880e880e880e880e880e880e880e880e880e880e880e880e880
+def v2Pos : List Nat := [13,14,14,13,11,14,7,7,11,7,13,11]
+def v2Neg : List Nat := [12,12,10,5,3,6,6,5,10,3,9,9]
+def v2Mask : Nat := fullMask 12
+def v2Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,4057,3736),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,3062,884),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,1775,235),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,3391,3335)]
+def v2Steps : List (Nat × Nat × Nat) := [(0,0,1),(0,0,2),(0,1,2),(0,4,5),(2,2,4),(2,3,7)]
+def v2W : BT Decor := buildWiresBT 4 v2Base v2Steps
+def v2AutoList : List (List (Nat × Nat)) := [[],[(2,3)],[(1,2)],[(1,3)],[(0,1)],[(0,2)],[(0,3)],[(2,3),(1,2)],[(2,3),(1,3)],[(2,3),(0,1)],[(1,2),(0,1)],[(1,3),(0,1)],[(1,2),(0,2)],[(2,3),(0,2)],[(1,3),(0,2)],[(1,3),(0,3)],[(2,3),(0,3)],[(1,2),(0,3)],[(2,3),(1,2),(0,1)],[(2,3),(1,3),(0,1)],[(2,3),(1,2),(0,2)],[(2,3),(1,3),(0,2)],[(2,3),(1,3),(0,3)],[(2,3),(1,2),(0,3)]]
+def v2Autos : BT (List (Nat × Nat)) := btOfList 5 v2AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Check5 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket4 5 v3Nodes5 = true := v3Test5_0
-def v3Bucket5 : BT (List (List Nat)) := buildBucketsBT v3W v3Nodes5
+lemma v2Pairs : goodPairs v2G v2Pos v2Neg := goodPairs_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v3G 5 xs.toFinset) v3Bucket5 := buildBucketsBT_sound (by decide) v3Pairs v3WOk v3PoolsOk v3AutosOk v3Bucket4Ok v3Check5
-def v3Block6_0 : List NodeSpec := [([0,1,2,3],[0,1,2,3],[0,2,3,5,6,14])]
+lemma v2BaseOk : ∀ x ∈ v2Base, faithful v2Pos v2Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Test6_0 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket5 6 v3Block6_0 = true := by decide +kernel
-def v3Nodes6 : List NodeSpec := v3Block6_0
+lemma v2WOk : btAll (fun x => faithful v2Pos v2Neg x ∧ x.1 < 2^256) v2W := buildWiresBT_faithful v2BaseOk
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Check6 : checkNodesBT v3W v3G v3Mask v3Pools v3Autos v3Bucket5 6 v3Nodes6 = true := v3Test6_0
-def v3Bucket6 : BT (List (List Nat)) := buildBucketsBT v3W v3Nodes6
+lemma v2AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v2G = v2G) v2Autos := btAll_ofList (autos_of (by decide +kernel))
+def v2SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,4),some (subcubeFast 0 2,4),some (subcubeFast 0 4,4),some (subcubeFast 0 8,4)]
+def v2Slices : BT (Option (Nat × Nat)) := btOfList 2 v2SliceList
+def v2Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
+def v2Pools : BT (Option BoundPool) := buildPoolsBT 2 v2W v2R v2Slices v2Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v3G 6 xs.toFinset) v3Bucket6 := buildBucketsBT_sound (by decide) v3Pairs v3WOk v3PoolsOk v3AutosOk v3Bucket5Ok v3Check6
+lemma v2Slice3 : Slice v2R v2G (subcubeFast 0 8) 4 := slice_fast_direct (zDead := 0) (qRoots := v3R) (qGoal := v3G) (by decide +kernel) v3Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v3Bound : Lower v3R v3G 7 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 3,3,11)]) (by decide +kernel) v3Bucket6Ok (by decide +kernel)
-def v6R : List Nat := varsOf 26
-def v6G : Nat := 0xffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00
-def v6Pos : List Nat := [18,24,10,10,24,18]
-def v6Neg : List Nat := [16,16,2,8,8,2]
-def v6Mask : Nat := fullMask 6
-def v6Base : List Decor := [(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,45,36),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,30,24),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,51,3)]
-def v6Steps : List (Nat × Nat × Nat) := []
-def v6W : BT Decor := buildWiresBT 2 v6Base v6Steps
-def v6AutoList : List (List (Nat × Nat)) := [[],[(3,4)],[(1,3)],[(1,4)],[(3,4),(1,3)],[(3,4),(1,4)]]
-def v6Autos : BT (List (Nat × Nat)) := btOfList 3 v6AutoList
+lemma v2Slice2 : Slice v2R v2G (subcubeFast 0 4) 4 := slice_fast_direct (zDead := 0) (qRoots := v4R) (qGoal := v4G) (by decide +kernel) v4Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6Pairs : goodPairs v6G v6Pos v6Neg := goodPairs_of (by decide +kernel)
+lemma v2Slice1 : Slice v2R v2G (subcubeFast 0 2) 4 := slice_fast_direct (zDead := 0) (qRoots := v5R) (qGoal := v5G) (by decide +kernel) v5Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6BaseOk : ∀ x ∈ v6Base, faithful v6Pos v6Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v2Slice0 : Slice v2R v2G (subcubeFast 0 1) 4 := slice_fast_direct (zDead := 0) (qRoots := v6R) (qGoal := v6G) (by decide +kernel) v6Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6WOk : btAll (fun x => faithful v6Pos v6Neg x ∧ x.1 < 2^256) v6W := buildWiresBT_faithful v6BaseOk
+lemma v2SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v2R v2G p.1 p.2) v2Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v2R v2G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v2Slice0) (forall_cons (fun _ h => by cases h; exact v2Slice1) (forall_cons (fun _ h => by cases h; exact v2Slice2) (forall_cons (fun _ h => by cases h; exact v2Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v6G = v6G) v6Autos := btAll_ofList (autos_of (by decide +kernel))
-def v6SliceList : List (Option (Nat × Nat)) := []
-def v6Slices : BT (Option (Nat × Nat)) := btOfList 1 v6SliceList
-def v6Specs : List PoolSpec := []
-def v6Pools : BT (Option BoundPool) := buildPoolsBT 1 v6W v6R v6Slices v6Specs
+lemma v2PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v2R v2G c) v2Pools := buildPoolsBT_sound v2SlicesOk
+def v2Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v6R v6G p.1 p.2) v6Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v6R v6G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
+lemma v2EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G (3 - 1) xs.toFinset) v2Empty := trivial
+def v2Block3_0 : List NodeSpec := [([3,4,5,6],[0,1],[0]),([0,1,2,9],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v6R v6G c) v6Pools := buildPoolsBT_sound v6SlicesOk
-def v6Empty : BT (List (List Nat)) := BT.empty
+lemma v2Test3_0 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Empty 3 v2Block3_0 = true := by decide +kernel
+def v2Nodes3 : List NodeSpec := v2Block3_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v6G (3 - 1) xs.toFinset) v6Empty := trivial
-def v6Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
+lemma v2Check3 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Empty 3 v2Nodes3 = true := v2Test3_0
+def v2Bucket3 : BT (List (List Nat)) := buildBucketsBT v2W v2Nodes3
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6Test3_0 : checkNodesBT v6W v6G v6Mask v6Pools v6Autos v6Empty 3 v6Block3_0 = true := by decide +kernel
-def v6Nodes3 : List NodeSpec := v6Block3_0
+lemma v2Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G 3 xs.toFinset) v2Bucket3 := buildBucketsBT_sound (by decide) v2Pairs v2WOk v2PoolsOk v2AutosOk v2EmptyOk v2Check3
+def v2Block4_0 : List NodeSpec := [([1,2,3,4,5],[1,2],[0]),([0,1,2,3,7],[3],[0]),([0,1,2,3,8],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6Check3 : checkNodesBT v6W v6G v6Mask v6Pools v6Autos v6Empty 3 v6Nodes3 = true := v6Test3_0
-def v6Bucket3 : BT (List (List Nat)) := buildBucketsBT v6W v6Nodes3
+lemma v2Test4_0 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket3 4 v2Block4_0 = true := by decide +kernel
+def v2Nodes4 : List NodeSpec := v2Block4_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v6G 3 xs.toFinset) v6Bucket3 := buildBucketsBT_sound (by decide) v6Pairs v6WOk v6PoolsOk v6AutosOk v6EmptyOk v6Check3
+lemma v2Check4 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket3 4 v2Nodes4 = true := v2Test4_0
+def v2Bucket4 : BT (List (List Nat)) := buildBucketsBT v2W v2Nodes4
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v6Bound : Lower v6R v6G 4 := lower_of_forestBT (essPairs := [(VAR 1,8,10),(VAR 3,2,10),(VAR 4,2,18)]) (by decide +kernel) v6Bucket3Ok (by decide +kernel)
-def v7R : List Nat := varsOf 27
-def v7G : Nat := 0xaa888800aa888800aa888800aa888800aa888800aa888800aa888800aa888800
+lemma v2Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G 4 xs.toFinset) v2Bucket4 := buildBucketsBT_sound (by decide) v2Pairs v2WOk v2PoolsOk v2AutosOk v2Bucket3Ok v2Check4
+def v2Block5_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0,1,4,9])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v7Bound : Lower v7R v7G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,10,11)]) (by decide +kernel) v6Bound
-def v8R : List Nat := varsOf 15
-def v8G : Nat := 0xea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88
+lemma v2Test5_0 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket4 5 v2Block5_0 = true := by decide +kernel
+def v2Nodes5 : List NodeSpec := v2Block5_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v8Bound : Lower v8R v8G 5 := lift_of (z := 0) (o := 4) (essPairs := [(VAR 2,10,14)]) (by decide +kernel) v5Bound
-def v9R : List Nat := varsOf 23
-def v9G : Nat := 0xeaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8
+lemma v2Check5 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket4 5 v2Nodes5 = true := v2Test5_0
+def v2Bucket5 : BT (List (List Nat)) := buildBucketsBT v2W v2Nodes5
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v9Bound : Lower v9R v9G 5 := lift_of (z := 16) (o := 0) (essPairs := [(VAR 4,1,17)]) (by decide +kernel) v4Bound
-def v10R : List Nat := varsOf 29
-def v10G : Nat := 0xfaaafaa0faaafaa0faaafaa0faaafaa0faaafaa0faaafaa0faaafaa0faaafaa0
+lemma v2Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G 5 xs.toFinset) v2Bucket5 := buildBucketsBT_sound (by decide) v2Pairs v2WOk v2PoolsOk v2AutosOk v2Bucket4Ok v2Check5
+def v2Block6_0 : List NodeSpec := [([0,1,2,3],[0,1,2,3],[0,2,3,5,6,14])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v10Bound : Lower v10R v10G 5 := lift_of (z := 16) (o := 0) (essPairs := [(VAR 4,1,17)]) (by decide +kernel) v1Bound
-def v11R : List Nat := varsOf 30
-def v11G : Nat := 0xffccfcc0ffccfcc0ffccfcc0ffccfcc0ffccfcc0ffccfcc0ffccfcc0ffccfcc0
+lemma v2Test6_0 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket5 6 v2Block6_0 = true := by decide +kernel
+def v2Nodes6 : List NodeSpec := v2Block6_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v11Bound : Lower v11R v11G 5 := lift_of (z := 4) (o := 0) (essPairs := [(VAR 2,2,6)]) (by decide +kernel) v6Bound
-def v12R : List Nat := varsOf 31
-def v12G : Nat := 0xea88e880ea88e880ea88e880ea88e880ea88e880ea88e880ea88e880ea88e880
+lemma v2Check6 : checkNodesBT v2W v2G v2Mask v2Pools v2Autos v2Bucket5 6 v2Nodes6 = true := v2Test6_0
+def v2Bucket6 : BT (List (List Nat)) := buildBucketsBT v2W v2Nodes6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v12Bound : Lower v12R v12G 8 := lift_of (z := 16) (o := 0) (essPairs := [(VAR 4,3,19)]) (by decide +kernel) v3Bound
-def v13R : List Nat := varsOf 15
-def v13G : Nat := 0xe8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0e8c0
+lemma v2Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v2G 6 xs.toFinset) v2Bucket6 := buildBucketsBT_sound (by decide) v2Pairs v2WOk v2PoolsOk v2AutosOk v2Bucket5Ok v2Check6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v13Bound : Lower v13R v13G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,10,11)]) (by decide +kernel) v2Bound
-def v14R : List Nat := varsOf 43
-def v14G : Nat := 0xeecceeccee88ee88eecceeccee88ee88eecceeccee88ee88eecceeccee88ee88
+lemma v2Bound : Lower v2R v2G 7 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 3,3,11)]) (by decide +kernel) v2Bucket6Ok (by decide +kernel)
+def v1R : List Nat := varsOf 31
+def v1G : Nat := 0xea88e880ea88e880ea88e880ea88e880ea88e880ea88e880ea88e880ea88e880
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v14Bound : Lower v14R v14G 5 := lift_of (z := 32) (o := 0) (essPairs := [(VAR 5,2,34)]) (by decide +kernel) v5Bound
-def v15R : List Nat := varsOf 45
-def v15G : Nat := 0xfaf0faf0faa0faa0faf0faf0faa0faa0faf0faf0faa0faa0faf0faf0faa0faa0
+lemma v1Bound : Lower v1R v1G 8 := lift_of (z := 16) (o := 0) (essPairs := [(VAR 4,3,19)]) (by decide +kernel) v2Bound
+def v7R : List Nat := varsOf 47
+def v7G : Nat := 0xe8c0e8c0e880e880e8c0e8c0e880e880e8c0e8c0e880e880e8c0e8c0e880e880
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v15Bound : Lower v15R v15G 5 := lift_of (z := 32) (o := 0) (essPairs := [(VAR 5,4,36)]) (by decide +kernel) v1Bound
-def v16R : List Nat := varsOf 47
-def v16G : Nat := 0xe8c0e8c0e880e880e8c0e8c0e880e880e8c0e8c0e880e880e8c0e8c0e880e880
+lemma v7Bound : Lower v7R v7G 8 := lift_of (z := 32) (o := 0) (essPairs := [(VAR 5,6,38)]) (by decide +kernel) v2Bound
+def v9R : List Nat := varsOf 35
+def v9G : Nat := 0xeeeeeeee88888888eeeeeeee88888888eeeeeeee88888888eeeeeeee88888888
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v16Bound : Lower v16R v16G 8 := lift_of (z := 32) (o := 0) (essPairs := [(VAR 5,6,38)]) (by decide +kernel) v3Bound
-def v17R : List Nat := varsOf 22
-def v17G : Nat := 0xfcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0
-def v17Pos : List Nat := [18,20,6,6,20,18]
-def v17Neg : List Nat := [16,16,2,4,4,2]
-def v17Mask : Nat := fullMask 6
-def v17Base : List Decor := [(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,45,36),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,30,24),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,51,3)]
-def v17Steps : List (Nat × Nat × Nat) := []
-def v17W : BT Decor := buildWiresBT 2 v17Base v17Steps
-def v17AutoList : List (List (Nat × Nat)) := [[],[(2,4)],[(1,2)],[(1,4)],[(2,4),(1,2)],[(2,4),(1,4)]]
-def v17Autos : BT (List (Nat × Nat)) := btOfList 3 v17AutoList
+lemma v9Bound : Lower v9R v9G 4 := carry_of (swaps := [(4,5),(3,5),(2,5)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v8R : List Nat := varsOf 51
+def v8G : Nat := 0xeeeecccc88888888eeeecccc88888888eeeecccc88888888eeeecccc88888888
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17Pairs : goodPairs v17G v17Pos v17Neg := goodPairs_of (by decide +kernel)
+lemma v8Bound : Lower v8R v8G 5 := lift_of (z := 0) (o := 16) (essPairs := [(VAR 4,33,49)]) (by decide +kernel) v9Bound
+def v12R : List Nat := varsOf 22
+def v12G : Nat := 0xfcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0fcfcc0c0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17BaseOk : ∀ x ∈ v17Base, faithful v17Pos v17Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v12Bound : Lower v12R v12G 4 := carry_of (swaps := [(3,4),(2,4),(1,2),(0,1)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v11R : List Nat := varsOf 23
+def v11G : Nat := 0xe8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17WOk : btAll (fun x => faithful v17Pos v17Neg x ∧ x.1 < 2^256) v17W := buildWiresBT_faithful v17BaseOk
+lemma v11Bound : Lower v11R v11G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,18,19)]) (by decide +kernel) v12Bound
+def v13R : List Nat := varsOf 39
+def v13G : Nat := 0xe8e8e8e888888888e8e8e8e888888888e8e8e8e888888888e8e8e8e888888888
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v17G = v17G) v17Autos := btAll_ofList (autos_of (by decide +kernel))
-def v17SliceList : List (Option (Nat × Nat)) := []
-def v17Slices : BT (Option (Nat × Nat)) := btOfList 1 v17SliceList
-def v17Specs : List PoolSpec := []
-def v17Pools : BT (Option BoundPool) := buildPoolsBT 1 v17W v17R v17Slices v17Specs
+lemma v13Bound : Lower v13R v13G 5 := lift_of (z := 0) (o := 4) (essPairs := [(VAR 2,33,37)]) (by decide +kernel) v9Bound
+def v14R : List Nat := varsOf 54
+def v14G : Nat := 0xfcfcc0c0ccccc0c0fcfcc0c0ccccc0c0fcfcc0c0ccccc0c0fcfcc0c0ccccc0c0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v17R v17G p.1 p.2) v17Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v17R v17G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
+lemma v14Bound : Lower v14R v14G 5 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v12Bound
+def v10R : List Nat := varsOf 55
+def v10G : Nat := 0xe8e8c0c088888080e8e8c0c088888080e8e8c0c088888080e8e8c0c088888080
+def v10Pos : List Nat := [38,53,7,7,19,38,7,19,38,53,19,53,53]
+def v10Neg : List Nat := [36,52,5,6,18,34,3,3,6,21,17,49,37]
+def v10Mask : Nat := fullMask 13
+def v10Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,7902,7876),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,1533,504),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,7023,4879),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,7826,3602),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,6947,6179)]
+def v10Steps : List (Nat × Nat × Nat) := []
+def v10W : BT Decor := buildWiresBT 3 v10Base v10Steps
+def v10AutoList : List (List (Nat × Nat)) := [[],[(4,5),(0,2)]]
+def v10Autos : BT (List (Nat × Nat)) := btOfList 1 v10AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v17R v17G c) v17Pools := buildPoolsBT_sound v17SlicesOk
-def v17Empty : BT (List (List Nat)) := BT.empty
+lemma v10Pairs : goodPairs v10G v10Pos v10Neg := goodPairs_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v17G (3 - 1) xs.toFinset) v17Empty := trivial
-def v17Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
+lemma v10BaseOk : ∀ x ∈ v10Base, faithful v10Pos v10Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17Test3_0 : checkNodesBT v17W v17G v17Mask v17Pools v17Autos v17Empty 3 v17Block3_0 = true := by decide +kernel
-def v17Nodes3 : List NodeSpec := v17Block3_0
+lemma v10WOk : btAll (fun x => faithful v10Pos v10Neg x ∧ x.1 < 2^256) v10W := buildWiresBT_faithful v10BaseOk
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17Check3 : checkNodesBT v17W v17G v17Mask v17Pools v17Autos v17Empty 3 v17Nodes3 = true := v17Test3_0
-def v17Bucket3 : BT (List (List Nat)) := buildBucketsBT v17W v17Nodes3
+lemma v10AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v10G = v10G) v10Autos := btAll_ofList (autos_of (by decide +kernel))
+def v10SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,5),some (subcubeFast 0 4,5),some (subcubeFast 0 16,5),some (subcubeFast 0 32,5)]
+def v10Slices : BT (Option (Nat × Nat)) := btOfList 2 v10SliceList
+def v10Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
+def v10Pools : BT (Option BoundPool) := buildPoolsBT 2 v10W v10R v10Slices v10Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v17G 3 xs.toFinset) v17Bucket3 := buildBucketsBT_sound (by decide) v17Pairs v17WOk v17PoolsOk v17AutosOk v17EmptyOk v17Check3
+lemma v10Slice3 : Slice v10R v10G (subcubeFast 0 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v11R) (qGoal := v11G) (by decide +kernel) v11Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v17Bound : Lower v17R v17G 4 := lower_of_forestBT (essPairs := [(VAR 1,4,6),(VAR 2,2,6),(VAR 4,2,18)]) (by decide +kernel) v17Bucket3Ok (by decide +kernel)
-def v18R : List Nat := varsOf 23
-def v18G : Nat := 0xe8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0e8e8c0c0
+lemma v10Slice2 : Slice v10R v10G (subcubeFast 0 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v13R) (qGoal := v13G) (by decide +kernel) v13Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v18Bound : Lower v18R v18G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,18,19)]) (by decide +kernel) v17Bound
-def v19R : List Nat := varsOf 35
-def v19G : Nat := 0xeeeeeeee88888888eeeeeeee88888888eeeeeeee88888888eeeeeeee88888888
-def v19Pos : List Nat := [33,34,3,3,34,33]
-def v19Neg : List Nat := [32,32,1,2,2,1]
-def v19Mask : Nat := fullMask 6
-def v19Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,45,36),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,30,24),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,51,3)]
-def v19Steps : List (Nat × Nat × Nat) := []
-def v19W : BT Decor := buildWiresBT 2 v19Base v19Steps
-def v19AutoList : List (List (Nat × Nat)) := [[],[(1,5)],[(0,1)],[(0,5)],[(1,5),(0,1)],[(1,5),(0,5)]]
-def v19Autos : BT (List (Nat × Nat)) := btOfList 3 v19AutoList
+lemma v10Slice1 : Slice v10R v10G (subcubeFast 0 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v8R) (qGoal := v8G) (by decide +kernel) v8Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19Pairs : goodPairs v19G v19Pos v19Neg := goodPairs_of (by decide +kernel)
+lemma v10Slice0 : Slice v10R v10G (subcubeFast 0 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v14R) (qGoal := v14G) (by decide +kernel) v14Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19BaseOk : ∀ x ∈ v19Base, faithful v19Pos v19Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v10SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v10R v10G p.1 p.2) v10Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v10R v10G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v10Slice0) (forall_cons (fun _ h => by cases h; exact v10Slice1) (forall_cons (fun _ h => by cases h; exact v10Slice2) (forall_cons (fun _ h => by cases h; exact v10Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19WOk : btAll (fun x => faithful v19Pos v19Neg x ∧ x.1 < 2^256) v19W := buildWiresBT_faithful v19BaseOk
+lemma v10PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v10R v10G c) v10Pools := buildPoolsBT_sound v10SlicesOk
+def v10Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v19G = v19G) v19Autos := btAll_ofList (autos_of (by decide +kernel))
-def v19SliceList : List (Option (Nat × Nat)) := []
-def v19Slices : BT (Option (Nat × Nat)) := btOfList 1 v19SliceList
-def v19Specs : List PoolSpec := []
-def v19Pools : BT (Option BoundPool) := buildPoolsBT 1 v19W v19R v19Slices v19Specs
+lemma v10EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v10G (6 - 1) xs.toFinset) v10Empty := trivial
+def v10Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v19R v19G p.1 p.2) v19Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v19R v19G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
+lemma v10Test6_0 : checkNodesBT v10W v10G v10Mask v10Pools v10Autos v10Empty 6 v10Block6_0 = true := by decide +kernel
+def v10Nodes6 : List NodeSpec := v10Block6_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v19R v19G c) v19Pools := buildPoolsBT_sound v19SlicesOk
-def v19Empty : BT (List (List Nat)) := BT.empty
+lemma v10Check6 : checkNodesBT v10W v10G v10Mask v10Pools v10Autos v10Empty 6 v10Nodes6 = true := v10Test6_0
+def v10Bucket6 : BT (List (List Nat)) := buildBucketsBT v10W v10Nodes6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v19G (3 - 1) xs.toFinset) v19Empty := trivial
-def v19Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
+lemma v10Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v10G 6 xs.toFinset) v10Bucket6 := buildBucketsBT_sound (by decide) v10Pairs v10WOk v10PoolsOk v10AutosOk v10EmptyOk v10Check6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19Test3_0 : checkNodesBT v19W v19G v19Mask v19Pools v19Autos v19Empty 3 v19Block3_0 = true := by decide +kernel
-def v19Nodes3 : List NodeSpec := v19Block3_0
+lemma v10Bound : Lower v10R v10G 7 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 4,3,19),(VAR 5,6,38)]) (by decide +kernel) v10Bucket6Ok (by decide +kernel)
+def v15R : List Nat := varsOf 26
+def v15G : Nat := 0xffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00ffcccc00
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19Check3 : checkNodesBT v19W v19G v19Mask v19Pools v19Autos v19Empty 3 v19Nodes3 = true := v19Test3_0
-def v19Bucket3 : BT (List (List Nat)) := buildBucketsBT v19W v19Nodes3
+lemma v15Bound : Lower v15R v15G 4 := carry_of (swaps := [(2,4),(1,3),(0,1)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v16R : List Nat := varsOf 27
+def v16G : Nat := 0xaa888800aa888800aa888800aa888800aa888800aa888800aa888800aa888800
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v19G 3 xs.toFinset) v19Bucket3 := buildBucketsBT_sound (by decide) v19Pairs v19WOk v19PoolsOk v19AutosOk v19EmptyOk v19Check3
+lemma v16Bound : Lower v16R v16G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,10,11)]) (by decide +kernel) v15Bound
+def v18R : List Nat := varsOf 28
+def v18G : Nat := 0xfff0f000fff0f000fff0f000fff0f000fff0f000fff0f000fff0f000fff0f000
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v19Bound : Lower v19R v19G 4 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 5,1,33)]) (by decide +kernel) v19Bucket3Ok (by decide +kernel)
-def v20R : List Nat := varsOf 39
-def v20G : Nat := 0xe8e8e8e888888888e8e8e8e888888888e8e8e8e888888888e8e8e8e888888888
+lemma v18Bound : Lower v18R v18G 4 := carry_of (swaps := [(3,4),(2,4),(1,3),(0,2)]) (roots2 := v3R) (T2 := v3G) (by decide +kernel) v3Bound
+def v17R : List Nat := varsOf 60
+def v17G : Nat := 0xfff0f000ff00f000fff0f000ff00f000fff0f000ff00f000fff0f000ff00f000
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v20Bound : Lower v20R v20G 5 := lift_of (z := 0) (o := 4) (essPairs := [(VAR 2,33,37)]) (by decide +kernel) v19Bound
-def v21R : List Nat := varsOf 51
-def v21G : Nat := 0xeeeecccc88888888eeeecccc88888888eeeecccc88888888eeeecccc88888888
+lemma v17Bound : Lower v17R v17G 5 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v18Bound
+def v19R : List Nat := varsOf 61
+def v19G : Nat := 0xaaa0a000aa00a000aaa0a000aa00a000aaa0a000aa00a000aaa0a000aa00a000
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v21Bound : Lower v21R v21G 5 := lift_of (z := 0) (o := 16) (essPairs := [(VAR 4,33,49)]) (by decide +kernel) v19Bound
-def v22R : List Nat := varsOf 53
-def v22G : Nat := 0xfafaf0f0aaaaa0a0fafaf0f0aaaaa0a0fafaf0f0aaaaa0a0fafaf0f0aaaaa0a0
-def v22Pos : List Nat := [17,5,5,49,52,17,49]
-def v22Neg : List Nat := [16,1,4,48,48,1,33]
-def v22Mask : Nat := fullMask 7
-def v22Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,111,98),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,22,4),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,121,25),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,88,88)]
-def v22Steps : List (Nat × Nat × Nat) := []
-def v22W : BT Decor := buildWiresBT 2 v22Base v22Steps
-def v22AutoList : List (List (Nat × Nat)) := [[],[(4,5),(0,2)]]
-def v22Autos : BT (List (Nat × Nat)) := btOfList 1 v22AutoList
+lemma v19Bound : Lower v19R v19G 6 := lift_of (z := 0) (o := 33) (essPairs := [(VAR 0,12,13),(VAR 5,21,53)]) (by decide +kernel) v18Bound
+def v20R : List Nat := varsOf 23
+def v20G : Nat := 0xeaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8eaeae8e8
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 0 in
+lemma v20Bound : Lower v20R v20G 5 := lift_of (z := 16) (o := 0) (essPairs := [(VAR 4,1,17)]) (by decide +kernel) v3Bound
+def v22R : List Nat := varsOf 30
+def v22G : Nat := 0xfffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0
+def v22Pos : List Nat := [10,12,6,6,12,10,18,24,20,24,18,20]
+def v22Neg : List Nat := [8,8,2,4,4,2,2,8,4,16,16,16]
+def v22Mask : Nat := fullMask 12
+def v22Base : List Decor := [(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,1133,100),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,2334,280),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,691,131),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,4032,3584)]
+def v22Steps : List (Nat × Nat × Nat) := [(1,0,1),(1,0,2),(1,1,2),(1,4,5),(3,2,4),(3,3,7)]
+def v22W : BT Decor := buildWiresBT 4 v22Base v22Steps
+def v22AutoList : List (List (Nat × Nat)) := [[],[(3,4)],[(2,3)],[(2,4)],[(1,2)],[(1,3)],[(1,4)],[(3,4),(2,3)],[(3,4),(2,4)],[(3,4),(1,2)],[(2,3),(1,2)],[(2,4),(1,2)],[(2,3),(1,3)],[(3,4),(1,3)],[(2,4),(1,3)],[(2,4),(1,4)],[(3,4),(1,4)],[(2,3),(1,4)],[(3,4),(2,3),(1,2)],[(3,4),(2,4),(1,2)],[(3,4),(2,3),(1,3)],[(3,4),(2,4),(1,3)],[(3,4),(2,4),(1,4)],[(3,4),(2,3),(1,4)]]
+def v22Autos : BT (List (Nat × Nat)) := btOfList 5 v22AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22Pairs : goodPairs v22G v22Pos v22Neg := goodPairs_of (by decide +kernel)
@@ -3270,13 +5989,25 @@ lemma v22WOk : btAll (fun x => faithful v22Pos v22Neg x ∧ x.1 < 2^256) v22W :=
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v22G = v22G) v22Autos := btAll_ofList (autos_of (by decide +kernel))
-def v22SliceList : List (Option (Nat × Nat)) := []
-def v22Slices : BT (Option (Nat × Nat)) := btOfList 1 v22SliceList
-def v22Specs : List PoolSpec := []
-def v22Pools : BT (Option BoundPool) := buildPoolsBT 1 v22W v22R v22Slices v22Specs
+def v22SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 2 0,4),some (subcubeFast 4 0,4),some (subcubeFast 8 0,4),some (subcubeFast 16 0,4)]
+def v22Slices : BT (Option (Nat × Nat)) := btOfList 2 v22SliceList
+def v22Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
+def v22Pools : BT (Option BoundPool) := buildPoolsBT 2 v22W v22R v22Slices v22Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v22SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v22R v22G p.1 p.2) v22Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v22R v22G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
+lemma v22Slice3 : Slice v22R v22G (subcubeFast 16 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v6R) (qGoal := v6G) (by decide +kernel) v6Bound
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 0 in
+lemma v22Slice2 : Slice v22R v22G (subcubeFast 8 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v12R) (qGoal := v12G) (by decide +kernel) v12Bound
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 0 in
+lemma v22Slice1 : Slice v22R v22G (subcubeFast 4 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v15R) (qGoal := v15G) (by decide +kernel) v15Bound
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 0 in
+lemma v22Slice0 : Slice v22R v22G (subcubeFast 2 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v18R) (qGoal := v18G) (by decide +kernel) v18Bound
+set_option maxRecDepth 200000 in
+set_option maxHeartbeats 0 in
+lemma v22SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v22R v22G p.1 p.2) v22Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v22R v22G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v22Slice0) (forall_cons (fun _ h => by cases h; exact v22Slice1) (forall_cons (fun _ h => by cases h; exact v22Slice2) (forall_cons (fun _ h => by cases h; exact v22Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v22R v22G c) v22Pools := buildPoolsBT_sound v22SlicesOk
@@ -3284,7 +6015,7 @@ def v22Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v22G (3 - 1) xs.toFinset) v22Empty := trivial
-def v22Block3_0 : List NodeSpec := [([0,1,2,3],[],[0])]
+def v22Block3_0 : List NodeSpec := [([3,4,5,6],[0,1],[0]),([0,1,2,9],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22Test3_0 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Empty 3 v22Block3_0 = true := by decide +kernel
@@ -3296,449 +6027,262 @@ def v22Bucket3 : BT (List (List Nat)) := buildBucketsBT v22W v22Nodes3
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v22Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v22G 3 xs.toFinset) v22Bucket3 := buildBucketsBT_sound (by decide) v22Pairs v22WOk v22PoolsOk v22AutosOk v22EmptyOk v22Check3
+def v22Block4_0 : List NodeSpec := [([1,2,3,4,5],[1,2],[0]),([0,1,2,3,7],[3],[0]),([0,1,2,3,8],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v22Bound : Lower v22R v22G 4 := lower_of_forestBT (essPairs := [(VAR 0,4,5),(VAR 2,1,5),(VAR 4,1,17),(VAR 5,4,36)]) (by decide +kernel) v22Bucket3Ok (by decide +kernel)
-def v23R : List Nat := varsOf 54
-def v23G : Nat := 0xfcfcc0c0ccccc0c0fcfcc0c0ccccc0c0fcfcc0c0ccccc0c0fcfcc0c0ccccc0c0
+lemma v22Test4_0 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket3 4 v22Block4_0 = true := by decide +kernel
+def v22Nodes4 : List NodeSpec := v22Block4_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v23Bound : Lower v23R v23G 5 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v17Bound
-def v24R : List Nat := varsOf 55
-def v24G : Nat := 0xe8e8c0c088888080e8e8c0c088888080e8e8c0c088888080e8e8c0c088888080
-def v24Pos : List Nat := [38,53,7,7,19,38,7,19,38,53,19,53,53]
-def v24Neg : List Nat := [36,52,5,6,18,34,3,3,6,21,17,49,37]
-def v24Mask : Nat := fullMask 13
-def v24Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,7902,7876),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,1533,504),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,7023,4879),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,7826,3602),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,6947,6179)]
-def v24Steps : List (Nat × Nat × Nat) := []
-def v24W : BT Decor := buildWiresBT 3 v24Base v24Steps
-def v24AutoList : List (List (Nat × Nat)) := [[],[(4,5),(0,2)]]
-def v24Autos : BT (List (Nat × Nat)) := btOfList 1 v24AutoList
+lemma v22Check4 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket3 4 v22Nodes4 = true := v22Test4_0
+def v22Bucket4 : BT (List (List Nat)) := buildBucketsBT v22W v22Nodes4
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Pairs : goodPairs v24G v24Pos v24Neg := goodPairs_of (by decide +kernel)
+lemma v22Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v22G 4 xs.toFinset) v22Bucket4 := buildBucketsBT_sound (by decide) v22Pairs v22WOk v22PoolsOk v22AutosOk v22Bucket3Ok v22Check4
+def v22Block5_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0,1,4,9])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24BaseOk : ∀ x ∈ v24Base, faithful v24Pos v24Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v22Test5_0 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket4 5 v22Block5_0 = true := by decide +kernel
+def v22Nodes5 : List NodeSpec := v22Block5_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24WOk : btAll (fun x => faithful v24Pos v24Neg x ∧ x.1 < 2^256) v24W := buildWiresBT_faithful v24BaseOk
+lemma v22Check5 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket4 5 v22Nodes5 = true := v22Test5_0
+def v22Bucket5 : BT (List (List Nat)) := buildBucketsBT v22W v22Nodes5
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v24G = v24G) v24Autos := btAll_ofList (autos_of (by decide +kernel))
-def v24SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,5),some (subcubeFast 0 4,5),some (subcubeFast 0 16,5),some (subcubeFast 0 32,5)]
-def v24Slices : BT (Option (Nat × Nat)) := btOfList 2 v24SliceList
-def v24Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
-def v24Pools : BT (Option BoundPool) := buildPoolsBT 2 v24W v24R v24Slices v24Specs
+lemma v22Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v22G 5 xs.toFinset) v22Bucket5 := buildBucketsBT_sound (by decide) v22Pairs v22WOk v22PoolsOk v22AutosOk v22Bucket4Ok v22Check5
+def v22Block6_0 : List NodeSpec := [([0,1,2,3],[0,1,2,3],[0,2,3,5,6,14])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Slice3 : Slice v24R v24G (subcubeFast 0 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v18R) (qGoal := v18G) (by decide +kernel) v18Bound
+lemma v22Test6_0 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket5 6 v22Block6_0 = true := by decide +kernel
+def v22Nodes6 : List NodeSpec := v22Block6_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Slice2 : Slice v24R v24G (subcubeFast 0 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v20R) (qGoal := v20G) (by decide +kernel) v20Bound
+lemma v22Check6 : checkNodesBT v22W v22G v22Mask v22Pools v22Autos v22Bucket5 6 v22Nodes6 = true := v22Test6_0
+def v22Bucket6 : BT (List (List Nat)) := buildBucketsBT v22W v22Nodes6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Slice1 : Slice v24R v24G (subcubeFast 0 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v21R) (qGoal := v21G) (by decide +kernel) v21Bound
+lemma v22Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v22G 6 xs.toFinset) v22Bucket6 := buildBucketsBT_sound (by decide) v22Pairs v22WOk v22PoolsOk v22AutosOk v22Bucket5Ok v22Check6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Slice0 : Slice v24R v24G (subcubeFast 0 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v23R) (qGoal := v23G) (by decide +kernel) v23Bound
+lemma v22Bound : Lower v22R v22G 7 := lower_of_forestBT (essPairs := [(VAR 1,4,6),(VAR 2,2,6),(VAR 3,2,10),(VAR 4,2,18)]) (by decide +kernel) v22Bucket6Ok (by decide +kernel)
+def v21R : List Nat := varsOf 31
+def v21G : Nat := 0xeae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v24R v24G p.1 p.2) v24Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v24R v24G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v24Slice0) (forall_cons (fun _ h => by cases h; exact v24Slice1) (forall_cons (fun _ h => by cases h; exact v24Slice2) (forall_cons (fun _ h => by cases h; exact v24Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
+lemma v21Bound : Lower v21R v21G 8 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,10,11)]) (by decide +kernel) v22Bound
+def v24R : List Nat := varsOf 15
+def v24G : Nat := 0xea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88ea88
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v24R v24G c) v24Pools := buildPoolsBT_sound v24SlicesOk
-def v24Empty : BT (List (List Nat)) := BT.empty
+lemma v24Bound : Lower v24R v24G 5 := lift_of (z := 0) (o := 4) (essPairs := [(VAR 2,10,14)]) (by decide +kernel) v4Bound
+def v25R : List Nat := varsOf 15
+def v25G : Nat := 0xeae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v24G (6 - 1) xs.toFinset) v24Empty := trivial
-def v24Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0])]
+lemma v25Bound : Lower v25R v25G 5 := lift_of (z := 8) (o := 0) (essPairs := [(VAR 3,1,9)]) (by decide +kernel) v3Bound
+def v26R : List Nat := varsOf 43
+def v26G : Nat := 0xeeeeeeeeee88ee88eeeeeeeeee88ee88eeeeeeeeee88ee88eeeeeeeeee88ee88
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Test6_0 : checkNodesBT v24W v24G v24Mask v24Pools v24Autos v24Empty 6 v24Block6_0 = true := by decide +kernel
-def v24Nodes6 : List NodeSpec := v24Block6_0
+lemma v26Bound : Lower v26R v26G 5 := lift_of (z := 8) (o := 0) (essPairs := [(VAR 3,1,9)]) (by decide +kernel) v9Bound
+def v23R : List Nat := varsOf 47
+def v23G : Nat := 0xeae8eae8ea88ea88eae8eae8ea88ea88eae8eae8ea88ea88eae8eae8ea88ea88
+def v23Pos : List Nat := [9,14,9,13,14,9,37,37,3,37,14,38,3,41,3,35]
+def v23Neg : List Nat := [8,12,10,12,6,1,5,36,2,33,10,6,1,33,0,33]
+def v23Mask : Nat := fullMask 16
+def v23Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0xf3ed,0xb260),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0xdd12,3348),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,3802,2266),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,9279,1039),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0xaac0,0xa280)]
+def v23Steps : List (Nat × Nat × Nat) := [(0,0,1),(1,0,1),(2,0,1),(3,0,1),(2,2,5),(1,3,5),(0,2,6),(3,3,6)]
+def v23W : BT Decor := buildWiresBT 4 v23Base v23Steps
+def v23AutoList : List (List (Nat × Nat)) := [[]]
+def v23Autos : BT (List (Nat × Nat)) := btOfList 1 v23AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Check6 : checkNodesBT v24W v24G v24Mask v24Pools v24Autos v24Empty 6 v24Nodes6 = true := v24Test6_0
-def v24Bucket6 : BT (List (List Nat)) := buildBucketsBT v24W v24Nodes6
+lemma v23Pairs : goodPairs v23G v23Pos v23Neg := goodPairs_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v24G 6 xs.toFinset) v24Bucket6 := buildBucketsBT_sound (by decide) v24Pairs v24WOk v24PoolsOk v24AutosOk v24EmptyOk v24Check6
+lemma v23BaseOk : ∀ x ∈ v23Base, faithful v23Pos v23Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v24Bound : Lower v24R v24G 7 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 4,3,19),(VAR 5,6,38)]) (by decide +kernel) v24Bucket6Ok (by decide +kernel)
-def v25R : List Nat := varsOf 28
-def v25G : Nat := 0xfff0f000fff0f000fff0f000fff0f000fff0f000fff0f000fff0f000fff0f000
-def v25Pos : List Nat := [20,24,12,12,24,20]
-def v25Neg : List Nat := [16,16,4,8,8,4]
-def v25Mask : Nat := fullMask 6
-def v25Base : List Decor := [(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,45,36),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,30,24),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,51,3)]
-def v25Steps : List (Nat × Nat × Nat) := []
-def v25W : BT Decor := buildWiresBT 2 v25Base v25Steps
-def v25AutoList : List (List (Nat × Nat)) := [[],[(3,4)],[(2,3)],[(2,4)],[(3,4),(2,3)],[(3,4),(2,4)]]
-def v25Autos : BT (List (Nat × Nat)) := btOfList 3 v25AutoList
+lemma v23WOk : btAll (fun x => faithful v23Pos v23Neg x ∧ x.1 < 2^256) v23W := buildWiresBT_faithful v23BaseOk
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25Pairs : goodPairs v25G v25Pos v25Neg := goodPairs_of (by decide +kernel)
+lemma v23AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v23G = v23G) v23Autos := btAll_ofList (autos_of (by decide +kernel))
+def v23SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 4,5),some (subcubeFast 0 32,5),some (subcubeFast 8 0,5),some (subcubeFast 32 0,5)]
+def v23Slices : BT (Option (Nat × Nat)) := btOfList 2 v23SliceList
+def v23Specs : List PoolSpec := [(0,[]),(2,[]),(1,[]),(3,[])]
+def v23Pools : BT (Option BoundPool) := buildPoolsBT 2 v23W v23R v23Slices v23Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25BaseOk : ∀ x ∈ v25Base, faithful v25Pos v25Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v23Slice3 : Slice v23R v23G (subcubeFast 32 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v24R) (qGoal := v24G) (by decide +kernel) v24Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25WOk : btAll (fun x => faithful v25Pos v25Neg x ∧ x.1 < 2^256) v25W := buildWiresBT_faithful v25BaseOk
+lemma v23Slice2 : Slice v23R v23G (subcubeFast 8 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v13R) (qGoal := v13G) (by decide +kernel) v13Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v25G = v25G) v25Autos := btAll_ofList (autos_of (by decide +kernel))
-def v25SliceList : List (Option (Nat × Nat)) := []
-def v25Slices : BT (Option (Nat × Nat)) := btOfList 1 v25SliceList
-def v25Specs : List PoolSpec := []
-def v25Pools : BT (Option BoundPool) := buildPoolsBT 1 v25W v25R v25Slices v25Specs
+lemma v23Slice1 : Slice v23R v23G (subcubeFast 0 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v25R) (qGoal := v25G) (by decide +kernel) v25Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v25R v25G p.1 p.2) v25Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v25R v25G p.1 p.2) (fun _ h => (List.not_mem_nil h).elim)
+lemma v23Slice0 : Slice v23R v23G (subcubeFast 0 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v26R) (qGoal := v26G) (by decide +kernel) v26Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v25R v25G c) v25Pools := buildPoolsBT_sound v25SlicesOk
-def v25Empty : BT (List (List Nat)) := BT.empty
+lemma v23SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v23R v23G p.1 p.2) v23Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v23R v23G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v23Slice0) (forall_cons (fun _ h => by cases h; exact v23Slice1) (forall_cons (fun _ h => by cases h; exact v23Slice2) (forall_cons (fun _ h => by cases h; exact v23Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v25G (3 - 1) xs.toFinset) v25Empty := trivial
-def v25Block3_0 : List NodeSpec := [([0,1,2],[],[0])]
+lemma v23PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v23R v23G c) v23Pools := buildPoolsBT_sound v23SlicesOk
+def v23Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25Test3_0 : checkNodesBT v25W v25G v25Mask v25Pools v25Autos v25Empty 3 v25Block3_0 = true := by decide +kernel
-def v25Nodes3 : List NodeSpec := v25Block3_0
+lemma v23EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v23G (4 - 1) xs.toFinset) v23Empty := trivial
+def v23Block4_0 : List NodeSpec := [([0,1,3,4,9],[],[0]),([0,1,2,4,10],[],[0]),([0,1,3,4,11],[],[0]),([0,1,2,4,12],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25Check3 : checkNodesBT v25W v25G v25Mask v25Pools v25Autos v25Empty 3 v25Nodes3 = true := v25Test3_0
-def v25Bucket3 : BT (List (List Nat)) := buildBucketsBT v25W v25Nodes3
+lemma v23Test4_0 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Empty 4 v23Block4_0 = true := by decide +kernel
+def v23Nodes4 : List NodeSpec := v23Block4_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v25G 3 xs.toFinset) v25Bucket3 := buildBucketsBT_sound (by decide) v25Pairs v25WOk v25PoolsOk v25AutosOk v25EmptyOk v25Check3
+lemma v23Check4 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Empty 4 v23Nodes4 = true := v23Test4_0
+def v23Bucket4 : BT (List (List Nat)) := buildBucketsBT v23W v23Nodes4
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v25Bound : Lower v25R v25G 4 := lower_of_forestBT (essPairs := [(VAR 2,8,12),(VAR 3,4,12),(VAR 4,4,20)]) (by decide +kernel) v25Bucket3Ok (by decide +kernel)
-def v26R : List Nat := varsOf 29
-def v26G : Nat := 0xaaa0a000aaa0a000aaa0a000aaa0a000aaa0a000aaa0a000aaa0a000aaa0a000
+lemma v23Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v23G 4 xs.toFinset) v23Bucket4 := buildBucketsBT_sound (by decide) v23Pairs v23WOk v23PoolsOk v23AutosOk v23EmptyOk v23Check4
+def v23Block5_0 : List NodeSpec := [([0,1,2,3,4,5],[0,1,2,3],[0]),([0,1,2,3,4,6],[0,1,2,3],[0]),([0,1,2,3,4,7],[],[0]),([0,1,2,3,4,8],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v26Bound : Lower v26R v26G 5 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,12,13)]) (by decide +kernel) v25Bound
-def v27R : List Nat := varsOf 60
-def v27G : Nat := 0xfff0f000ff00f000fff0f000ff00f000fff0f000ff00f000fff0f000ff00f000
+lemma v23Test5_0 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Bucket4 5 v23Block5_0 = true := by decide +kernel
+def v23Nodes5 : List NodeSpec := v23Block5_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v27Bound : Lower v27R v27G 5 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v25Bound
-def v28R : List Nat := varsOf 61
-def v28G : Nat := 0xaaa0a000aa00a000aaa0a000aa00a000aaa0a000aa00a000aaa0a000aa00a000
+lemma v23Check5 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Bucket4 5 v23Nodes5 = true := v23Test5_0
+def v23Bucket5 : BT (List (List Nat)) := buildBucketsBT v23W v23Nodes5
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v28Bound : Lower v28R v28G 6 := lift_of (z := 0) (o := 33) (essPairs := [(VAR 0,12,13),(VAR 5,21,53)]) (by decide +kernel) v25Bound
-def v29R : List Nat := varsOf 15
-def v29G : Nat := 0xeae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8eae8
+lemma v23Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v23G 5 xs.toFinset) v23Bucket5 := buildBucketsBT_sound (by decide) v23Pairs v23WOk v23PoolsOk v23AutosOk v23Bucket4Ok v23Check5
+def v23Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v29Bound : Lower v29R v29G 5 := lift_of (z := 8) (o := 0) (essPairs := [(VAR 3,1,9)]) (by decide +kernel) v4Bound
-def v30R : List Nat := varsOf 30
-def v30G : Nat := 0xfffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0fffcfcc0
-def v30Pos : List Nat := [10,12,6,6,12,10,18,24,20,24,18,20]
-def v30Neg : List Nat := [8,8,2,4,4,2,2,8,4,16,16,16]
-def v30Mask : Nat := fullMask 12
-def v30Base : List Decor := [(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,1133,100),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,2334,280),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,691,131),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,4032,3584)]
-def v30Steps : List (Nat × Nat × Nat) := [(1,0,1),(1,0,2),(1,1,2),(1,4,5),(3,2,4),(3,3,7)]
-def v30W : BT Decor := buildWiresBT 4 v30Base v30Steps
-def v30AutoList : List (List (Nat × Nat)) := [[],[(3,4)],[(2,3)],[(2,4)],[(1,2)],[(1,3)],[(1,4)],[(3,4),(2,3)],[(3,4),(2,4)],[(3,4),(1,2)],[(2,3),(1,2)],[(2,4),(1,2)],[(2,3),(1,3)],[(3,4),(1,3)],[(2,4),(1,3)],[(2,4),(1,4)],[(3,4),(1,4)],[(2,3),(1,4)],[(3,4),(2,3),(1,2)],[(3,4),(2,4),(1,2)],[(3,4),(2,3),(1,3)],[(3,4),(2,4),(1,3)],[(3,4),(2,4),(1,4)],[(3,4),(2,3),(1,4)]]
-def v30Autos : BT (List (Nat × Nat)) := btOfList 5 v30AutoList
+lemma v23Test6_0 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Bucket5 6 v23Block6_0 = true := by decide +kernel
+def v23Nodes6 : List NodeSpec := v23Block6_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Pairs : goodPairs v30G v30Pos v30Neg := goodPairs_of (by decide +kernel)
+lemma v23Check6 : checkNodesBT v23W v23G v23Mask v23Pools v23Autos v23Bucket5 6 v23Nodes6 = true := v23Test6_0
+def v23Bucket6 : BT (List (List Nat)) := buildBucketsBT v23W v23Nodes6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30BaseOk : ∀ x ∈ v30Base, faithful v30Pos v30Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
+lemma v23Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v23G 6 xs.toFinset) v23Bucket6 := buildBucketsBT_sound (by decide) v23Pairs v23WOk v23PoolsOk v23AutosOk v23Bucket5Ok v23Check6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30WOk : btAll (fun x => faithful v30Pos v30Neg x ∧ x.1 < 2^256) v30W := buildWiresBT_faithful v30BaseOk
+lemma v23Bound : Lower v23R v23G 7 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 2,10,14),(VAR 3,1,9),(VAR 5,5,37)]) (by decide +kernel) v23Bucket6Ok (by decide +kernel)
+def v28R : List Nat := varsOf 43
+def v28G : Nat := 0xeecceeccee88ee88eecceeccee88ee88eecceeccee88ee88eecceeccee88ee88
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v30G = v30G) v30Autos := btAll_ofList (autos_of (by decide +kernel))
-def v30SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 2 0,4),some (subcubeFast 4 0,4),some (subcubeFast 8 0,4),some (subcubeFast 16 0,4)]
-def v30Slices : BT (Option (Nat × Nat)) := btOfList 2 v30SliceList
-def v30Specs : List PoolSpec := [(0,[]),(1,[]),(2,[]),(3,[])]
-def v30Pools : BT (Option BoundPool) := buildPoolsBT 2 v30W v30R v30Slices v30Specs
+lemma v28Bound : Lower v28R v28G 5 := lift_of (z := 32) (o := 0) (essPairs := [(VAR 5,2,34)]) (by decide +kernel) v4Bound
+def v27R : List Nat := varsOf 59
+def v27G : Nat := 0xeeeeeeccee88ee88eeeeeeccee88ee88eeeeeeccee88ee88eeeeeeccee88ee88
+def v27Pos : List Nat := [9,10,34,10,9,25,41,3,26,34,34,3,25,41,49,49,19,19,3]
+def v27Neg : List Nat := [8,8,33,2,1,24,40,2,24,2,32,1,17,33,17,33,18,17,0]
+def v27Mask : Nat := fullMask 19
+def v27Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0x7f8f1,0x2f814),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0x70f8e,0x10288),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,0x317b,355),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,0x3d120,0x35120),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0xe644,0xa444)]
+def v27Steps : List (Nat × Nat × Nat) := [(0,0,1),(1,0,1),(2,0,1),(3,0,1),(1,2,5),(1,4,5),(3,2,6),(3,4,6)]
+def v27W : BT Decor := buildWiresBT 4 v27Base v27Steps
+def v27AutoList : List (List (Nat × Nat)) := [[]]
+def v27Autos : BT (List (Nat × Nat)) := btOfList 1 v27AutoList
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Slice3 : Slice v30R v30G (subcubeFast 16 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v2R) (qGoal := v2G) (by decide +kernel) v2Bound
+lemma v27Pairs : goodPairs v27G v27Pos v27Neg := goodPairs_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Slice2 : Slice v30R v30G (subcubeFast 8 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v17R) (qGoal := v17G) (by decide +kernel) v17Bound
+lemma v27BaseOk : ∀ x ∈ v27Base, faithful v27Pos v27Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Slice1 : Slice v30R v30G (subcubeFast 4 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v6R) (qGoal := v6G) (by decide +kernel) v6Bound
+lemma v27WOk : btAll (fun x => faithful v27Pos v27Neg x ∧ x.1 < 2^256) v27W := buildWiresBT_faithful v27BaseOk
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Slice0 : Slice v30R v30G (subcubeFast 2 0) 4 := slice_fast_direct (zDead := 0) (qRoots := v25R) (qGoal := v25G) (by decide +kernel) v25Bound
+lemma v27AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v27G = v27G) v27Autos := btAll_ofList (autos_of (by decide +kernel))
+def v27SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 16,5),some (subcubeFast 8 0,5),some (subcubeFast 16 0,5),some (subcubeFast 32 16,4)]
+def v27Slices : BT (Option (Nat × Nat)) := btOfList 2 v27SliceList
+def v27Specs : List PoolSpec := [(1,[]),(0,[]),(2,[]),(3,[])]
+def v27Pools : BT (Option BoundPool) := buildPoolsBT 2 v27W v27R v27Slices v27Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v30R v30G p.1 p.2) v30Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v30R v30G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v30Slice0) (forall_cons (fun _ h => by cases h; exact v30Slice1) (forall_cons (fun _ h => by cases h; exact v30Slice2) (forall_cons (fun _ h => by cases h; exact v30Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
+lemma v27Slice3 : Slice v27R v27G (subcubeFast 32 16) 4 := slice_fast_direct (zDead := 0) (qRoots := v4R) (qGoal := v4G) (by decide +kernel) v4Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v30R v30G c) v30Pools := buildPoolsBT_sound v30SlicesOk
-def v30Empty : BT (List (List Nat)) := BT.empty
+lemma v27Slice2 : Slice v27R v27G (subcubeFast 16 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v28R) (qGoal := v28G) (by decide +kernel) v28Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v30G (3 - 1) xs.toFinset) v30Empty := trivial
-def v30Block3_0 : List NodeSpec := [([3,4,5,6],[0,1],[0]),([0,1,2,9],[],[0])]
+lemma v27Slice1 : Slice v27R v27G (subcubeFast 8 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v8R) (qGoal := v8G) (by decide +kernel) v8Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Test3_0 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Empty 3 v30Block3_0 = true := by decide +kernel
-def v30Nodes3 : List NodeSpec := v30Block3_0
+lemma v27Slice0 : Slice v27R v27G (subcubeFast 0 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v26R) (qGoal := v26G) (by decide +kernel) v26Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Check3 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Empty 3 v30Nodes3 = true := v30Test3_0
-def v30Bucket3 : BT (List (List Nat)) := buildBucketsBT v30W v30Nodes3
+lemma v27SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v27R v27G p.1 p.2) v27Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v27R v27G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v27Slice0) (forall_cons (fun _ h => by cases h; exact v27Slice1) (forall_cons (fun _ h => by cases h; exact v27Slice2) (forall_cons (fun _ h => by cases h; exact v27Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Bucket3Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v30G 3 xs.toFinset) v30Bucket3 := buildBucketsBT_sound (by decide) v30Pairs v30WOk v30PoolsOk v30AutosOk v30EmptyOk v30Check3
-def v30Block4_0 : List NodeSpec := [([1,2,3,4,5],[1,2],[0]),([0,1,2,3,7],[3],[0]),([0,1,2,3,8],[],[0])]
+lemma v27PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v27R v27G c) v27Pools := buildPoolsBT_sound v27SlicesOk
+def v27Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Test4_0 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket3 4 v30Block4_0 = true := by decide +kernel
-def v30Nodes4 : List NodeSpec := v30Block4_0
+lemma v27EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v27G (4 - 1) xs.toFinset) v27Empty := trivial
+def v27Block4_0 : List NodeSpec := [([0,1,3,4,9],[],[0]),([0,1,2,3,10],[],[0]),([0,1,3,4,11],[],[0]),([0,1,2,3,12],[],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Check4 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket3 4 v30Nodes4 = true := v30Test4_0
-def v30Bucket4 : BT (List (List Nat)) := buildBucketsBT v30W v30Nodes4
+lemma v27Test4_0 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Empty 4 v27Block4_0 = true := by decide +kernel
+def v27Nodes4 : List NodeSpec := v27Block4_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v30G 4 xs.toFinset) v30Bucket4 := buildBucketsBT_sound (by decide) v30Pairs v30WOk v30PoolsOk v30AutosOk v30Bucket3Ok v30Check4
-def v30Block5_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0,1,4,9])]
+lemma v27Check4 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Empty 4 v27Nodes4 = true := v27Test4_0
+def v27Bucket4 : BT (List (List Nat)) := buildBucketsBT v27W v27Nodes4
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Test5_0 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket4 5 v30Block5_0 = true := by decide +kernel
-def v30Nodes5 : List NodeSpec := v30Block5_0
+lemma v27Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v27G 4 xs.toFinset) v27Bucket4 := buildBucketsBT_sound (by decide) v27Pairs v27WOk v27PoolsOk v27AutosOk v27EmptyOk v27Check4
+def v27Block5_0 : List NodeSpec := [0x39140083f,0x39180083f,0x25c0043f,0x2600043f].map (unpack6node 5 4 2 1)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Check5 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket4 5 v30Nodes5 = true := v30Test5_0
-def v30Bucket5 : BT (List (List Nat)) := buildBucketsBT v30W v30Nodes5
+lemma v27Test5_0 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Bucket4 5 v27Block5_0 = true := by decide +kernel
+def v27Nodes5 : List NodeSpec := v27Block5_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v30G 5 xs.toFinset) v30Bucket5 := buildBucketsBT_sound (by decide) v30Pairs v30WOk v30PoolsOk v30AutosOk v30Bucket4Ok v30Check5
-def v30Block6_0 : List NodeSpec := [([0,1,2,3],[0,1,2,3],[0,2,3,5,6,14])]
+lemma v27Check5 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Bucket4 5 v27Nodes5 = true := v27Test5_0
+def v27Bucket5 : BT (List (List Nat)) := buildBucketsBT v27W v27Nodes5
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Test6_0 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket5 6 v30Block6_0 = true := by decide +kernel
-def v30Nodes6 : List NodeSpec := v30Block6_0
+lemma v27Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v27G 5 xs.toFinset) v27Bucket5 := buildBucketsBT_sound (by decide) v27Pairs v27WOk v27PoolsOk v27AutosOk v27Bucket4Ok v27Check5
+def v27Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Check6 : checkNodesBT v30W v30G v30Mask v30Pools v30Autos v30Bucket5 6 v30Nodes6 = true := v30Test6_0
-def v30Bucket6 : BT (List (List Nat)) := buildBucketsBT v30W v30Nodes6
+lemma v27Test6_0 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Bucket5 6 v27Block6_0 = true := by decide +kernel
+def v27Nodes6 : List NodeSpec := v27Block6_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v30G 6 xs.toFinset) v30Bucket6 := buildBucketsBT_sound (by decide) v30Pairs v30WOk v30PoolsOk v30AutosOk v30Bucket5Ok v30Check6
+lemma v27Check6 : checkNodesBT v27W v27G v27Mask v27Pools v27Autos v27Bucket5 6 v27Nodes6 = true := v27Test6_0
+def v27Bucket6 : BT (List (List Nat)) := buildBucketsBT v27W v27Nodes6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v30Bound : Lower v30R v30G 7 := lower_of_forestBT (essPairs := [(VAR 1,4,6),(VAR 2,2,6),(VAR 3,2,10),(VAR 4,2,18)]) (by decide +kernel) v30Bucket6Ok (by decide +kernel)
-def v31R : List Nat := varsOf 31
-def v31G : Nat := 0xeae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0eae8e8c0
+lemma v27Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v27G 6 xs.toFinset) v27Bucket6 := buildBucketsBT_sound (by decide) v27Pairs v27WOk v27PoolsOk v27AutosOk v27Bucket5Ok v27Check6
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v31Bound : Lower v31R v31G 8 := lift_of (z := 0) (o := 1) (essPairs := [(VAR 0,10,11)]) (by decide +kernel) v30Bound
-def v32R : List Nat := varsOf 43
-def v32G : Nat := 0xeeeeeeeeee88ee88eeeeeeeeee88ee88eeeeeeeeee88ee88eeeeeeeeee88ee88
+lemma v27Bound : Lower v27R v27G 7 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 3,1,9),(VAR 4,33,49),(VAR 5,2,34)]) (by decide +kernel) v27Bucket6Ok (by decide +kernel)
+def v29R : List Nat := varsOf 61
+def v29G : Nat := 0xfafafaf0faaafaa0fafafaf0faaafaa0fafafaf0faaafaa0fafafaf0faaafaa0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v32Bound : Lower v32R v32G 5 := lift_of (z := 8) (o := 0) (essPairs := [(VAR 3,1,9)]) (by decide +kernel) v19Bound
-def v33R : List Nat := varsOf 47
-def v33G : Nat := 0xeae8eae8ea88ea88eae8eae8ea88ea88eae8eae8ea88ea88eae8eae8ea88ea88
-def v33Pos : List Nat := [9,14,9,13,14,9,37,37,3,37,14,38,3,41,3,35]
-def v33Neg : List Nat := [8,12,10,12,6,1,5,36,2,33,10,6,1,33,0,33]
-def v33Mask : Nat := fullMask 16
-def v33Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0xf3ed,0xb260),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0xdd12,3348),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,3802,2266),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,9279,1039),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0xaac0,0xa280)]
-def v33Steps : List (Nat × Nat × Nat) := [(0,0,1),(1,0,1),(2,0,1),(3,0,1),(2,2,5),(1,3,5),(0,2,6),(3,3,6)]
-def v33W : BT Decor := buildWiresBT 4 v33Base v33Steps
-def v33AutoList : List (List (Nat × Nat)) := [[]]
-def v33Autos : BT (List (Nat × Nat)) := btOfList 1 v33AutoList
+lemma v29Bound : Lower v29R v29G 6 := lift_of (z := 48) (o := 0) (essPairs := [(VAR 4,1,17),(VAR 5,4,36)]) (by decide +kernel) v5Bound
+def v30R : List Nat := varsOf 62
+def v30G : Nat := 0xfffcfcc0ffccfcc0fffcfcc0ffccfcc0fffcfcc0ffccfcc0fffcfcc0ffccfcc0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v33Pairs : goodPairs v33G v33Pos v33Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33BaseOk : ∀ x ∈ v33Base, faithful v33Pos v33Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33WOk : btAll (fun x => faithful v33Pos v33Neg x ∧ x.1 < 2^256) v33W := buildWiresBT_faithful v33BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v33G = v33G) v33Autos := btAll_ofList (autos_of (by decide +kernel))
-def v33SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 4,5),some (subcubeFast 0 32,5),some (subcubeFast 8 0,5),some (subcubeFast 32 0,5)]
-def v33Slices : BT (Option (Nat × Nat)) := btOfList 2 v33SliceList
-def v33Specs : List PoolSpec := [(0,[]),(2,[]),(1,[]),(3,[])]
-def v33Pools : BT (Option BoundPool) := buildPoolsBT 2 v33W v33R v33Slices v33Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Slice3 : Slice v33R v33G (subcubeFast 32 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v8R) (qGoal := v8G) (by decide +kernel) v8Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Slice2 : Slice v33R v33G (subcubeFast 8 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v20R) (qGoal := v20G) (by decide +kernel) v20Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Slice1 : Slice v33R v33G (subcubeFast 0 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v29R) (qGoal := v29G) (by decide +kernel) v29Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Slice0 : Slice v33R v33G (subcubeFast 0 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v32R) (qGoal := v32G) (by decide +kernel) v32Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v33R v33G p.1 p.2) v33Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v33R v33G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v33Slice0) (forall_cons (fun _ h => by cases h; exact v33Slice1) (forall_cons (fun _ h => by cases h; exact v33Slice2) (forall_cons (fun _ h => by cases h; exact v33Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v33R v33G c) v33Pools := buildPoolsBT_sound v33SlicesOk
-def v33Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v33G (4 - 1) xs.toFinset) v33Empty := trivial
-def v33Block4_0 : List NodeSpec := [([0,1,3,4,9],[],[0]),([0,1,2,4,10],[],[0]),([0,1,3,4,11],[],[0]),([0,1,2,4,12],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Test4_0 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Empty 4 v33Block4_0 = true := by decide +kernel
-def v33Nodes4 : List NodeSpec := v33Block4_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Check4 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Empty 4 v33Nodes4 = true := v33Test4_0
-def v33Bucket4 : BT (List (List Nat)) := buildBucketsBT v33W v33Nodes4
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v33G 4 xs.toFinset) v33Bucket4 := buildBucketsBT_sound (by decide) v33Pairs v33WOk v33PoolsOk v33AutosOk v33EmptyOk v33Check4
-def v33Block5_0 : List NodeSpec := [([0,1,2,3,4,5],[0,1,2,3],[0]),([0,1,2,3,4,6],[0,1,2,3],[0]),([0,1,2,3,4,7],[],[0]),([0,1,2,3,4,8],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Test5_0 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Bucket4 5 v33Block5_0 = true := by decide +kernel
-def v33Nodes5 : List NodeSpec := v33Block5_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Check5 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Bucket4 5 v33Nodes5 = true := v33Test5_0
-def v33Bucket5 : BT (List (List Nat)) := buildBucketsBT v33W v33Nodes5
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v33G 5 xs.toFinset) v33Bucket5 := buildBucketsBT_sound (by decide) v33Pairs v33WOk v33PoolsOk v33AutosOk v33Bucket4Ok v33Check5
-def v33Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Test6_0 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Bucket5 6 v33Block6_0 = true := by decide +kernel
-def v33Nodes6 : List NodeSpec := v33Block6_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Check6 : checkNodesBT v33W v33G v33Mask v33Pools v33Autos v33Bucket5 6 v33Nodes6 = true := v33Test6_0
-def v33Bucket6 : BT (List (List Nat)) := buildBucketsBT v33W v33Nodes6
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v33G 6 xs.toFinset) v33Bucket6 := buildBucketsBT_sound (by decide) v33Pairs v33WOk v33PoolsOk v33AutosOk v33Bucket5Ok v33Check6
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v33Bound : Lower v33R v33G 7 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 2,10,14),(VAR 3,1,9),(VAR 5,5,37)]) (by decide +kernel) v33Bucket6Ok (by decide +kernel)
-def v34R : List Nat := varsOf 59
-def v34G : Nat := 0xeeeeeeccee88ee88eeeeeeccee88ee88eeeeeeccee88ee88eeeeeeccee88ee88
-def v34Pos : List Nat := [9,10,34,10,9,25,41,3,26,34,34,3,25,41,49,49,19,19,3]
-def v34Neg : List Nat := [8,8,33,2,1,24,40,2,24,2,32,1,17,33,17,33,18,17,0]
-def v34Mask : Nat := fullMask 19
-def v34Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0x7f8f1,0x2f814),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0x70f8e,0x10288),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,0x317b,355),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,0x3d120,0x35120),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0xe644,0xa444)]
-def v34Steps : List (Nat × Nat × Nat) := [(0,0,1),(1,0,1),(2,0,1),(3,0,1),(1,2,5),(1,4,5),(3,2,6),(3,4,6)]
-def v34W : BT Decor := buildWiresBT 4 v34Base v34Steps
-def v34AutoList : List (List (Nat × Nat)) := [[]]
-def v34Autos : BT (List (Nat × Nat)) := btOfList 1 v34AutoList
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Pairs : goodPairs v34G v34Pos v34Neg := goodPairs_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34BaseOk : ∀ x ∈ v34Base, faithful v34Pos v34Neg x ∧ x.1 < 2^256 := base_of (by decide +kernel)
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34WOk : btAll (fun x => faithful v34Pos v34Neg x ∧ x.1 < 2^256) v34W := buildWiresBT_faithful v34BaseOk
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v34G = v34G) v34Autos := btAll_ofList (autos_of (by decide +kernel))
-def v34SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 16,5),some (subcubeFast 8 0,5),some (subcubeFast 16 0,5),some (subcubeFast 32 16,4)]
-def v34Slices : BT (Option (Nat × Nat)) := btOfList 2 v34SliceList
-def v34Specs : List PoolSpec := [(1,[]),(0,[]),(2,[]),(3,[])]
-def v34Pools : BT (Option BoundPool) := buildPoolsBT 2 v34W v34R v34Slices v34Specs
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Slice3 : Slice v34R v34G (subcubeFast 32 16) 4 := slice_fast_direct (zDead := 0) (qRoots := v5R) (qGoal := v5G) (by decide +kernel) v5Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Slice2 : Slice v34R v34G (subcubeFast 16 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v14R) (qGoal := v14G) (by decide +kernel) v14Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Slice1 : Slice v34R v34G (subcubeFast 8 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v21R) (qGoal := v21G) (by decide +kernel) v21Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Slice0 : Slice v34R v34G (subcubeFast 0 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v32R) (qGoal := v32G) (by decide +kernel) v32Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v34R v34G p.1 p.2) v34Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v34R v34G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v34Slice0) (forall_cons (fun _ h => by cases h; exact v34Slice1) (forall_cons (fun _ h => by cases h; exact v34Slice2) (forall_cons (fun _ h => by cases h; exact v34Slice3) (fun _ h => (List.not_mem_nil h).elim)))))
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v34R v34G c) v34Pools := buildPoolsBT_sound v34SlicesOk
-def v34Empty : BT (List (List Nat)) := BT.empty
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v34G (4 - 1) xs.toFinset) v34Empty := trivial
-def v34Block4_0 : List NodeSpec := [([0,1,3,4,9],[],[0]),([0,1,2,3,10],[],[0]),([0,1,3,4,11],[],[0]),([0,1,2,3,12],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Test4_0 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Empty 4 v34Block4_0 = true := by decide +kernel
-def v34Nodes4 : List NodeSpec := v34Block4_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Check4 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Empty 4 v34Nodes4 = true := v34Test4_0
-def v34Bucket4 : BT (List (List Nat)) := buildBucketsBT v34W v34Nodes4
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Bucket4Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v34G 4 xs.toFinset) v34Bucket4 := buildBucketsBT_sound (by decide) v34Pairs v34WOk v34PoolsOk v34AutosOk v34EmptyOk v34Check4
-def v34Block5_0 : List NodeSpec := [([0,1,2,3,4,5],[0,1,2,3],[0]),([0,1,2,3,4,6],[0,1,2,3],[0]),([0,1,2,3,4,7],[1,2],[0]),([0,1,2,3,4,8],[1,2],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Test5_0 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Bucket4 5 v34Block5_0 = true := by decide +kernel
-def v34Nodes5 : List NodeSpec := v34Block5_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Check5 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Bucket4 5 v34Nodes5 = true := v34Test5_0
-def v34Bucket5 : BT (List (List Nat)) := buildBucketsBT v34W v34Nodes5
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v34G 5 xs.toFinset) v34Bucket5 := buildBucketsBT_sound (by decide) v34Pairs v34WOk v34PoolsOk v34AutosOk v34Bucket4Ok v34Check5
-def v34Block6_0 : List NodeSpec := [([0,1,2,3,4],[0,1,2,3],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Test6_0 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Bucket5 6 v34Block6_0 = true := by decide +kernel
-def v34Nodes6 : List NodeSpec := v34Block6_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Check6 : checkNodesBT v34W v34G v34Mask v34Pools v34Autos v34Bucket5 6 v34Nodes6 = true := v34Test6_0
-def v34Bucket6 : BT (List (List Nat)) := buildBucketsBT v34W v34Nodes6
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v34G 6 xs.toFinset) v34Bucket6 := buildBucketsBT_sound (by decide) v34Pairs v34WOk v34PoolsOk v34AutosOk v34Bucket5Ok v34Check6
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v34Bound : Lower v34R v34G 7 := lower_of_forestBT (essPairs := [(VAR 0,2,3),(VAR 1,1,3),(VAR 3,1,9),(VAR 4,33,49),(VAR 5,2,34)]) (by decide +kernel) v34Bucket6Ok (by decide +kernel)
-def v35R : List Nat := varsOf 61
-def v35G : Nat := 0xfafafaf0faaafaa0fafafaf0faaafaa0fafafaf0faaafaa0fafafaf0faaafaa0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v35Bound : Lower v35R v35G 6 := lift_of (z := 48) (o := 0) (essPairs := [(VAR 4,1,17),(VAR 5,4,36)]) (by decide +kernel) v1Bound
-def v36R : List Nat := varsOf 62
-def v36G : Nat := 0xfffcfcc0ffccfcc0fffcfcc0ffccfcc0fffcfcc0ffccfcc0fffcfcc0ffccfcc0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v36Bound : Lower v36R v36G 8 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v30Bound
+lemma v30Bound : Lower v30R v30G 8 := lift_of (z := 0) (o := 32) (essPairs := [(VAR 5,20,52)]) (by decide +kernel) v22Bound
 def v0R : List Nat := varsOf 63
 def v0G : Nat := 0xeae8e8c0ea88e880eae8e8c0ea88e880eae8e8c0ea88e880eae8e8c0ea88e880
-def v0Pos : List Nat := [13,14,25,13,7,13,38,11,25,19,30,53,38,7,14,25,30,45,7,11,45,14,43,19,13,43,25,53,53,25,38,53,11,19,57,19,43,13,25,7,38,39,11,51,23,14,14,38,46,39,30,54,14,51,19,19,51,14,51,38,11,14,29,38,7,7,45,13,45,7,7,57,7,29,54,19,11,7,14,53,53,53,11,29,13,19,11,23,46,54,53,38,25,13,27,7,57,53,19,53,38,54,23,13,39,27,43,62,54,62,45,53,38]
-def v0Neg : List Nat := [12,12,26,9,3,5,36,3,9,3,28,21,6,4,10,21,26,41,6,10,37,6,42,18,1,35,17,37,52,24,37,49,9,21,49,17,41,21,1,5,34,37,1,49,21,8,4,44,44,35,22,52,28,35,22,26,50,3,58,35,26,26,9,42,12,37,44,37,5,22,18,41,1,28,22,16,8,2,5,60,50,56,5,21,28,1,2,22,42,50,48,4,16,4,26,21,56,33,2,36,32,60,17,44,6,17,33,60,58,58,33,20,50]
-def v0Mask : Nat := fullMask 113
-def v0Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0xc7cff4ffbbff55e21effbfdeabbd,0x4642802c419a4a221effcf128bb8),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0x13f74cbe47d63bfffff9b42ed76d2,0x1310443c12460bfe6010002ed5294),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,0x1f9faaf9be77fea1ff3a0d9377c7b,0x89a8a89cc63f005dd2a25834bc63),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,0x6e81715c529c72156475277bc5af,0x38a141129285f491a011204b450f),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,0xba6f56ab8e8045ec184ebc818f04,0x1ba61d69b8e6035dc182eb4818c04),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0x1fd3b0f0384948d2b8b14da521840,0x17cbb0703808e8d2b8b14da520040)]
-def v0Steps : List (Nat × Nat × Nat) := [(0,0,1),(2,0,1),(0,1,2),(1,1,2),(2,1,2),(3,1,2),(0,1,3),(1,1,3),(2,1,3),(3,1,3),(1,1,4),(2,1,4),(0,2,3),(1,2,3),(0,1,19),(3,1,19),(2,2,3),(3,2,3),(1,2,4),(2,2,4),(3,2,4),(0,2,5),(2,2,5),(0,2,6),(1,2,6),(2,2,6),(0,2,7),(2,2,7),(0,3,4),(1,3,4),(2,3,4),(3,3,4),(1,3,5),(3,3,5),(1,3,6),(2,3,6),(3,3,6),(1,3,7),(3,3,7),(1,4,6),(2,5,6),(0,6,19),(3,6,19),(0,7,19),(3,7,19),(0,1,22),(1,1,22),(2,1,22),(3,1,22),(0,5,22),(3,5,22),(1,6,22),(0,0,2),(2,0,2),(0,0,3),(2,0,3),(0,0,4),(2,0,4),(2,0,8),(0,0,35),(0,2,65),(2,2,65),(1,3,8),(2,3,8),(1,4,8),(2,4,8),(0,6,65),(3,6,65),(1,8,65),(0,2,74),(1,3,74),(3,3,74),(3,8,65),(0,2,35),(3,6,35),(2,0,80),(3,8,35),(2,0,36),(2,2,36),(1,6,36),(1,8,36),(0,0,9),(0,0,40),(3,3,9),(2,5,40),(0,0,89),(1,2,89),(2,0,11),(1,3,11),(2,3,11),(1,6,11),(1,11,65),(3,11,65),(3,11,35),(2,0,41),(0,0,45),(3,3,45),(0,0,94),(0,2,94),(0,2,13),(3,2,13),(1,3,31),(2,2,15),(1,15,31),(2,0,109),(1,6,15),(0,2,16),(3,3,16),(0,0,113),(2,0,18),(1,1,18),(2,1,18),(1,4,18),(0,0,118),(0,1,119),(1,1,119),(3,3,121),(3,6,119),(3,119,121),(2,0,120),(2,2,120),(2,118,120),(2,0,127),(1,6,18),(0,0,129),(0,0,19),(1,1,131),(1,3,131),(3,3,131),(1,3,132),(3,3,132),(3,131,132),(1,3,137),(2,2,39),(1,6,39),(0,40,131),(1,40,131),(1,6,21),(2,19,31),(1,1,144),(1,3,144),(3,31,40),(2,19,39),(0,19,46),(2,0,47),(2,0,22),(3,3,30),(0,0,57),(2,0,23),(0,0,145),(2,1,23),(2,46,147),(1,3,27),(0,0,24),(0,1,159),(1,1,159),(1,3,159),(3,3,159),(3,3,161),(1,4,159),(3,6,159),(3,159,161),(0,1,24),(3,1,24),(2,0,169),(1,6,169),(3,3,24),(2,24,31),(1,1,173),(3,6,24),(2,0,160),(1,3,160),(2,0,25),(1,1,25),(2,1,25),(1,3,25),(1,6,25),(0,0,182),(0,0,158),(0,1,158),(3,1,158),(0,2,158),(0,6,158),(1,6,158),(3,6,158),(1,6,27),(0,3,191),(2,3,191),(3,3,191),(2,6,27),(3,4,189),(2,0,190),(1,27,41),(1,4,185),(2,1,184),(2,0,185),(1,4,192),(2,1,29),(1,1,65),(2,1,65),(1,29,65),(0,1,35),(3,1,35),(3,29,35),(2,0,209),(1,1,36),(2,1,36),(3,31,35),(2,0,213),(1,40,65),(2,0,72),(0,0,85),(1,4,139),(1,6,139),(1,1,88),(0,2,88),(1,2,88),(2,2,88),(3,2,88),(1,4,88),(3,4,88),(2,5,88),(2,0,42),(2,1,42),(3,7,35),(2,2,115),(3,7,118),(3,7,24),(3,7,158),(1,1,32),(3,33,35),(1,1,44),(2,3,58),(2,4,58),(1,58,208),(2,35,58),(1,36,58),(2,0,10),(1,3,10),(1,10,39),(1,10,58),(3,1,133),(2,0,12),(2,2,12),(1,4,12),(0,0,250),(0,2,251),(2,2,251),(1,12,58),(1,27,88),(1,1,255),(3,1,255),(3,4,255),(3,4,222),(1,1,238),(2,2,227),(1,4,105),(2,13,58),(1,44,58),(2,13,203),(2,133,203),(2,0,105),(1,4,221),(1,14,58),(0,2,101),(2,2,101),(2,16,58),(1,1,272),(2,0,17),(2,2,17),(1,3,17),(1,17,58),(1,1,63),(2,1,63),(1,2,63),(2,2,63),(1,3,63),(2,3,63),(2,5,63),(0,38,235),(3,1,165),(1,23,203),(1,26,203),(1,1,34),(1,34,203),(2,35,203),(3,58,211),(1,1,59),(2,1,59),(1,3,59),(2,13,59),(1,39,59),(2,1,60),(2,2,60),(1,8,60),(1,11,60),(1,27,60),(1,27,298),(3,27,303),(0,1,302),(0,0,70),(0,61,70),(1,12,27),(0,0,308),(2,0,308),(2,24,229),(1,8,62),(0,3,312),(2,0,313),(2,3,312),(1,3,206),(1,12,62),(0,2,317),(2,2,317),(1,62,221),(0,88,320),(3,62,222),(1,18,62),(0,1,323),(1,1,323),(2,1,323),(3,1,323),(3,62,132),(1,8,63),(1,12,63),(1,27,63),(2,13,63),(1,63,105),(1,39,63),(2,2,284),(1,3,284),(1,1,332),(1,3,332),(3,3,278),(1,18,63),(1,5,110),(3,1,280),(1,63,139),(3,8,9),(1,3,344),(3,3,344),(1,8,15),(3,8,158),(1,1,187),(2,1,187),(2,9,14),(0,9,38),(2,9,39),(1,10,187),(3,10,38),(3,11,158),(3,12,13),(0,2,357),(1,12,28),(2,0,321),(2,24,88),(3,221,222),(2,13,159),(0,13,24),(1,88,187),(2,13,187),(3,14,16),(3,14,24),(2,0,368),(1,14,187),(0,100,158),(2,0,371),(3,15,158),(1,15,27),(1,15,28),(2,16,28),(0,16,38),(3,47,132),(2,38,110),(3,160,161),(2,38,170),(0,24,38),(1,28,36),(3,72,204),(2,38,81)]
-def v0W : BT Decor := buildWiresBT 9 v0Base v0Steps
+def v0Pos : List Nat := [13,14,7,7,11,14,7,14,11,19,19,38,43,53,11,13,19,13,19,25,43,53,53,25,43,7,30,38,53,38,30,30,38,11,45,13,45]
+def v0Neg : List Nat := [12,12,5,6,10,10,3,6,3,3,18,6,42,21,9,9,21,5,17,9,41,49,37,17,35,1,26,34,52,36,28,22,44,1,37,1,41]
+def v0Mask : Nat := fullMask 37
+def v0Base : List Decor := [(0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,0x1e13fff75d,0x1e03ffe344),(0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,0x3ef155ffe,0x8d001ff8),(0xf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0,0x1dfe62a8ef,0x5f043288f),(0xff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00,0x1ec59ad1b3,0x114418d033),(0xffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000,0xd4ed2600,0xd4a52400),(0xffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000,0x1539703800,0x1539701000)]
+def v0Steps : List (Nat × Nat × Nat) := [(0,1,2),(3,1,2),(1,1,3),(2,1,3),(2,2,3),(0,0,8)]
+def v0W : BT Decor := buildWiresBT 4 v0Base v0Steps
 def v0AutoList : List (List (Nat × Nat)) := [[]]
 def v0Autos : BT (List (Nat × Nat)) := btOfList 1 v0AutoList
 set_option maxRecDepth 200000 in
@@ -3753,754 +6297,126 @@ lemma v0WOk : btAll (fun x => faithful v0Pos v0Neg x ∧ x.1 < 2^256) v0W := bui
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0AutosOk : btAll (fun sw => swapsValid sw = true ∧ permWord sw v0G = v0G) v0Autos := btAll_ofList (autos_of (by decide +kernel))
-def v0SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,8),some (subcubeFast 0 2,6),some (subcubeFast 0 4,7),some (subcubeFast 0 16,7),some (subcubeFast 0 20,5),some (subcubeFast 0 32,8),some (subcubeFast 0 33,7),some (subcubeFast 0 40,5),some (subcubeFast 0 48,5),some (subcubeFast 2 0,6),some (subcubeFast 2 1,5),some (subcubeFast 2 32,5),some (subcubeFast 2 33,4),some (subcubeFast 4 32,5),some (subcubeFast 4 33,4),some (subcubeFast 8 0,7),some (subcubeFast 8 1,5),some (subcubeFast 8 2,4),some (subcubeFast 8 4,5),some (subcubeFast 8 16,5),some (subcubeFast 8 20,4),some (subcubeFast 8 32,5),some (subcubeFast 8 33,4),some (subcubeFast 8 48,4),some (subcubeFast 16 0,8),some (subcubeFast 16 2,5),some (subcubeFast 16 4,5),some (subcubeFast 16 32,5),some (subcubeFast 16 33,4),some (subcubeFast 16 40,4),some (subcubeFast 32 0,8),some (subcubeFast 32 1,5),some (subcubeFast 32 2,5),some (subcubeFast 32 8,5),some (subcubeFast 32 16,5),some (subcubeFast 32 20,4),some (subcubeFast 36 0,5),some (subcubeFast 36 1,4),some (subcubeFast 48 0,7),some (subcubeFast 48 1,4),some (subcubeFast 48 2,4)]
-def v0Slices : BT (Option (Nat × Nat)) := btOfList 6 v0SliceList
-def v0Specs : List PoolSpec := [(0,[]),(9,[]),(1,[]),(24,[(0,0,1),(2,0,1)]),(30,[(0,0,1),(2,0,1)]),(5,[(0,0,1),(2,0,1)]),(17,[]),(0,[(1,2,3)]),(10,[]),(0,[(2,2,3)]),(25,[]),(32,[]),(6,[]),(0,[(0,1,2)]),(13,[(0,0,1)]),(2,[(0,0,1)]),(24,[(0,0,1),(0,1,2)]),(14,[]),(30,[(0,0,1),(0,1,2)]),(5,[(0,0,1),(0,1,2)]),(6,[(0,1,2)]),(2,[]),(0,[(1,3,4)]),(0,[(2,3,4)]),(37,[]),(0,[(1,1,2)]),(13,[]),(6,[(1,1,2)]),(15,[(1,1,2)]),(15,[(0,0,1)]),(7,[]),(30,[(0,0,1),(1,3,6)]),(5,[(0,0,1),(1,3,6)]),(5,[(1,1,2)]),(30,[(1,1,2)]),(16,[]),(5,[(1,1,2),(3,3,9)]),(30,[(1,1,2),(3,3,9)]),(30,[(0,0,1)]),(5,[(0,0,1)]),(18,[]),(15,[]),(24,[(1,1,2)]),(3,[(1,1,2)]),(24,[(0,0,1)]),(3,[(0,0,1)]),(0,[(3,1,2)]),(24,[(0,0,1),(3,1,2)]),(30,[(0,0,1),(3,1,2)]),(5,[(0,0,1),(3,1,2)]),(6,[(3,1,2)]),(24,[(3,1,2),(0,0,1)]),(0,[(3,1,2),(1,6,11)]),(6,[(3,1,2),(1,6,11)]),(15,[(3,1,2)]),(5,[(3,1,2)]),(30,[(3,1,2)]),(5,[(3,1,2),(1,3,11)]),(30,[(3,1,2),(1,3,11)]),(24,[(3,1,2)]),(3,[(3,1,2)]),(24,[]),(3,[]),(30,[]),(5,[]),(0,[(1,1,3)]),(6,[(1,1,3)]),(2,[(1,1,3)]),(30,[(1,1,3)]),(5,[(1,1,3)]),(24,[(1,1,3)]),(3,[(1,1,3)]),(0,[(3,1,3)]),(30,[(0,0,1),(3,1,3)]),(6,[(3,1,3)]),(2,[(3,1,3)]),(5,[(0,0,1),(2,2,6)]),(30,[(0,0,1),(2,2,6)]),(30,[(3,1,3)]),(5,[(3,1,3)]),(24,[(3,1,3)]),(3,[(3,1,3)]),(0,[(3,1,3),(1,6,15)]),(6,[(3,1,3),(1,6,15)]),(0,[(1,1,4)]),(38,[(0,0,1)]),(6,[(1,1,4)]),(2,[(1,1,4)]),(3,[(0,0,1),(2,2,6)]),(30,[(1,1,4)]),(5,[(1,1,4)]),(28,[]),(15,[(1,1,4)]),(29,[]),(5,[(1,1,4),(3,3,16)]),(30,[(1,1,4),(3,3,16)]),(19,[]),(0,[(0,2,3)]),(6,[(0,2,3)]),(24,[(0,2,3)]),(3,[(0,2,3)]),(0,[(0,2,3),(1,4,18)]),(13,[(0,0,1),(0,0,118)]),(6,[(0,2,3),(1,4,18)]),(15,[(0,0,1),(0,0,118)]),(2,[(1,4,18)]),(7,[(1,4,18)]),(30,[(0,2,3),(1,4,18)]),(5,[(0,2,3),(1,4,18)]),(30,[(0,2,3)]),(5,[(0,2,3)]),(0,[(0,2,3),(1,6,18)]),(2,[(0,0,1),(1,6,18)]),(6,[(0,2,3),(1,6,18)]),(6,[(1,2,3)]),(2,[(3,3,5)]),(24,[(1,2,3),(0,0,19)]),(2,[(0,0,1),(2,5,6)]),(0,[(1,2,3),(3,1,19)]),(6,[(1,2,3),(3,1,19)]),(24,[(1,2,3),(3,1,19)]),(0,[(1,2,3),(2,2,6)]),(6,[(1,2,3),(2,2,6)]),(36,[]),(0,[(3,3,5)]),(9,[(3,3,5)]),(22,[]),(11,[]),(21,[]),(30,[(1,2,3)]),(2,[(0,0,1),(1,3,6)]),(6,[(1,2,3),(1,3,6)]),(33,[]),(2,[(0,0,1),(2,3,6)]),(6,[(1,2,3),(2,3,6)]),(24,[(1,2,3)]),(3,[(1,2,3)]),(5,[(1,2,3)]),(0,[(2,5,6)]),(0,[(1,2,3),(3,6,19)]),(6,[(1,2,3),(3,6,19)]),(6,[(2,2,3)]),(6,[(2,2,3),(1,2,6)]),(35,[]),(24,[(2,2,3)]),(3,[(2,2,3)]),(30,[(2,2,3)]),(5,[(2,2,3)]),(6,[(2,2,3),(1,6,22)]),(0,[(3,2,3)]),(4,[]),(6,[(3,2,3)]),(0,[(3,2,3),(1,3,6)]),(3,[(0,0,1),(1,3,6)]),(6,[(3,2,3),(1,3,6)]),(24,[(3,2,3)]),(3,[(3,2,3)]),(30,[(3,2,3)]),(5,[(3,2,3)]),(15,[(0,0,1),(2,5,6)]),(0,[(1,2,4)]),(24,[(0,0,1),(0,0,24)]),(6,[(1,2,4)]),(38,[(0,0,1),(0,0,24)]),(15,[(1,2,4),(0,0,24)]),(30,[(0,0,1),(1,2,4),(0,0,24)]),(0,[(1,2,4),(3,1,24)]),(24,[(0,0,1),(3,1,24)]),(6,[(1,2,4),(3,1,24)]),(38,[(0,0,1),(3,1,24)]),(15,[(1,2,4),(3,1,24)]),(0,[(1,2,4),(2,2,6)]),(24,[(0,0,1),(2,2,6)]),(6,[(1,2,4),(2,2,6)]),(38,[(0,0,1),(2,2,6)]),(30,[(1,2,4),(0,0,1),(2,2,6)]),(15,[(1,2,4)]),(24,[(3,3,24)]),(5,[(1,2,4),(3,3,24)]),(30,[(1,2,4),(3,3,24)]),(30,[(0,0,1),(1,2,4)]),(30,[(1,2,4)]),(5,[(1,2,4)]),(2,[(0,1,159)]),(0,[(1,2,4),(3,6,24)]),(24,[(0,0,1),(3,6,24)]),(6,[(1,2,4),(3,6,24)]),(38,[(0,0,1),(3,6,24)]),(0,[(2,2,4)]),(6,[(2,2,4)]),(6,[(2,2,4),(1,2,6)]),(38,[(0,0,1),(1,2,6)]),(3,[(0,0,1),(1,2,6)]),(15,[(2,2,4)]),(2,[(1,3,25)]),(5,[(2,2,4),(1,3,25)]),(30,[(2,2,4),(1,3,25)]),(30,[(2,2,4)]),(5,[(2,2,4)]),(26,[]),(6,[(2,2,4),(1,6,25)]),(38,[(0,0,1),(1,6,25)]),(0,[(0,2,5)]),(9,[(0,2,5)]),(24,[(0,0,1),(0,2,5)]),(15,[(0,2,5)]),(2,[(0,0,1),(1,6,27)]),(31,[]),(30,[(0,0,1),(2,3,6)]),(0,[(0,2,5),(1,3,27)]),(0,[(0,2,5),(1,3,27),(3,1,158)]),(2,[(1,3,27)]),(24,[(0,2,5),(1,3,27)]),(3,[(0,2,5),(1,3,27)]),(0,[(0,2,5),(1,3,27),(3,6,158)]),(38,[(0,0,1),(3,6,158)]),(24,[(0,2,5)]),(3,[(0,2,5)]),(0,[(0,2,5),(1,6,27)]),(24,[(0,0,1),(0,2,5),(1,6,27)]),(6,[(1,6,27)]),(5,[(0,0,1),(1,6,27)]),(1,[(0,2,5)]),(0,[(0,2,5),(2,6,27)]),(10,[(0,2,5)]),(5,[(0,0,1),(2,6,27)]),(0,[(0,2,6)]),(24,[(0,0,1),(0,2,6)]),(30,[(0,0,1),(0,2,6)]),(5,[(0,0,1),(0,2,6)]),(6,[(0,2,6)]),(5,[(1,3,4),(0,0,35)]),(5,[(1,3,4)]),(30,[(1,3,4)]),(5,[(2,3,4)]),(30,[(2,3,4)]),(2,[(0,0,1),(1,3,144)]),(0,[(1,2,6)]),(6,[(1,2,6)]),(0,[(3,3,5),(1,6,39)]),(30,[(0,0,1),(1,2,6)]),(0,[(1,3,6)]),(5,[(0,0,1),(1,2,6)]),(6,[(1,2,6),(3,3,30)]),(24,[(0,0,1),(1,2,6)]),(0,[(2,2,6)]),(6,[(2,2,6)]),(5,[(0,0,1),(2,3,6)]),(6,[(2,2,6),(1,3,31)]),(30,[(0,0,1),(1,4,6)]),(5,[(0,0,1),(1,4,6)]),(24,[(0,0,1),(0,0,35)]),(0,[(1,3,4),(1,1,65)]),(38,[(0,0,1),(0,0,35)]),(6,[(1,3,4)]),(24,[(0,0,1),(1,3,6),(0,0,35)]),(6,[(1,3,6),(1,3,4)]),(38,[(0,0,1),(1,3,6),(0,0,35)]),(6,[(2,3,6),(1,3,4)]),(2,[(1,3,4)]),(24,[(0,0,1),(1,3,6)]),(6,[(1,3,4),(1,3,6)]),(38,[(0,0,1),(1,3,6)]),(3,[(0,0,1),(2,3,6)]),(24,[(0,0,1),(2,3,6)]),(6,[(1,3,4),(2,3,6)]),(38,[(0,0,1),(2,3,6)]),(0,[(1,3,4),(3,6,35)]),(24,[(0,0,1),(3,6,35)]),(38,[(0,0,1),(3,6,35)]),(6,[(1,3,4),(3,6,35)]),(6,[(2,3,4)]),(2,[(2,3,4)]),(6,[(2,3,4),(1,3,6)]),(6,[(2,3,4),(1,6,36)]),(38,[(0,0,1),(1,6,36)]),(24,[(0,0,1),(3,3,5)]),(0,[(3,3,5),(2,2,39)]),(15,[(2,2,39)]),(24,[(3,3,5),(2,2,39)]),(3,[(3,3,5),(2,2,39)]),(24,[(3,3,5)]),(3,[(3,3,5)]),(15,[(0,0,1),(1,6,39)]),(6,[(1,6,39)]),(24,[(0,0,1),(3,3,5),(1,6,39)]),(5,[(0,0,1),(1,6,39)]),(6,[(1,3,6)]),(9,[(2,5,40)]),(15,[(0,0,1),(2,5,40)]),(0,[(2,3,6)]),(6,[(2,3,6)]),(0,[(2,3,6),(2,5,6)]),(1,[(2,5,6)]),(24,[(0,0,1),(2,5,6)]),(3,[(0,0,1),(2,5,6)]),(0,[(3,3,6)]),(24,[(0,0,1),(3,3,6)]),(30,[(0,0,1),(3,3,6)]),(5,[(0,0,1),(3,3,6)]),(6,[(3,3,6)]),(0,[(1,4,6)]),(6,[(1,4,6)]),(6,[(1,4,6),(3,3,45)]),(38,[(0,0,1),(3,3,45)]),(34,[]),(13,[(2,0,1)]),(2,[(2,0,1)]),(24,[(2,0,1),(0,1,2)]),(30,[(2,0,1),(0,1,2)]),(5,[(2,0,1),(0,1,2)]),(24,[(2,0,1),(3,1,2)]),(30,[(2,0,1),(3,1,2)]),(5,[(2,0,1),(3,1,2)]),(24,[(2,0,1)]),(30,[(2,0,1)]),(5,[(2,0,1)]),(15,[(2,0,1)]),(3,[(2,0,1)]),(10,[(3,3,5)]),(1,[(3,3,5)]),(38,[(2,0,1)]),(30,[(2,0,1),(1,2,4)]),(24,[(2,0,1),(0,2,5)]),(1,[(0,2,5),(1,3,27)]),(0,[(0,2,7)]),(24,[(2,0,1),(0,2,7)]),(30,[(2,0,1),(0,2,7)]),(5,[(2,0,1),(0,2,7)]),(6,[(0,2,7)]),(0,[(2,2,7)]),(24,[(2,0,1),(2,2,7)]),(30,[(2,0,1),(2,2,7)]),(5,[(2,0,1),(2,2,7)]),(6,[(2,2,7)]),(24,[(2,0,1),(3,3,5)]),(0,[(1,3,7)]),(24,[(2,0,1),(1,3,7)]),(30,[(2,0,1),(1,3,7)]),(5,[(2,0,1),(1,3,7)]),(6,[(1,3,7)]),(0,[(3,3,7)]),(24,[(2,0,1),(3,3,7)]),(30,[(2,0,1),(3,3,7)]),(5,[(2,0,1),(3,3,7)]),(6,[(3,3,7)]),(9,[(0,0,2)]),(24,[(0,1,2),(0,0,2)]),(30,[(0,1,2),(0,0,2)]),(5,[(0,1,2),(0,0,2)]),(0,[(2,1,2)]),(24,[(2,1,2),(0,0,2)]),(30,[(2,1,2),(0,0,2)]),(5,[(2,1,2),(0,0,2)]),(6,[(2,1,2)]),(0,[(2,1,2),(3,3,5)]),(0,[(2,1,2),(1,10,58)]),(6,[(2,1,2),(1,10,58)]),(0,[(0,1,3)]),(2,[(0,1,3)]),(15,[(0,0,2)]),(6,[(0,1,3)]),(24,[(0,0,2)]),(0,[(0,1,3),(1,4,12)]),(2,[(0,1,3),(1,4,12)]),(9,[(0,0,2),(0,0,250)]),(6,[(0,1,3),(1,4,12)]),(15,[(0,0,2),(0,0,250)]),(3,[(0,0,2)]),(1,[(1,4,12)]),(7,[(1,4,12)]),(30,[(0,1,3),(1,4,12)]),(5,[(0,1,3),(1,4,12)]),(24,[(0,1,3)]),(3,[(0,1,3)]),(30,[(0,0,2)]),(5,[(0,0,2)]),(30,[(0,1,3)]),(5,[(0,1,3)]),(0,[(0,1,3),(1,12,58)]),(2,[(0,1,3),(1,12,58)]),(6,[(0,1,3),(1,12,58)]),(24,[(0,0,1),(1,3,6),(0,0,40)]),(30,[(0,0,1),(1,3,6),(0,0,40)]),(12,[]),(1,[(2,5,88)]),(15,[(0,0,19)]),(0,[(1,1,3),(0,2,13)]),(0,[(1,1,3),(3,2,13)]),(0,[(1,1,3),(2,13,58)]),(6,[(1,1,3),(2,13,58)]),(0,[(2,1,3)]),(2,[(2,1,3)]),(6,[(2,1,3)]),(24,[(2,1,3)]),(3,[(2,1,3)]),(30,[(2,1,3)]),(5,[(2,1,3)]),(0,[(2,1,3),(1,14,58)]),(6,[(2,1,3),(1,14,58)]),(0,[(3,1,3),(1,2,3)]),(6,[(3,1,3),(1,2,3)]),(24,[(0,0,2),(0,0,1)]),(38,[(0,0,2),(0,0,1)]),(38,[(0,0,2)]),(20,[]),(0,[(1,1,4),(2,16,58)]),(38,[(0,0,2),(2,16,58)]),(6,[(1,1,4),(2,16,58)]),(24,[(0,0,2),(2,16,58)]),(0,[(2,1,4)]),(2,[(2,1,4)]),(6,[(2,1,4)]),(15,[(2,1,4)]),(30,[(2,1,4)]),(5,[(2,1,4)]),(0,[(0,2,7),(1,1,32)]),(6,[(0,2,7),(1,1,32)]),(30,[(2,0,3)]),(5,[(2,0,3)]),(2,[(2,0,4)]),(1,[(2,0,4)]),(32,[(2,0,4)]),(15,[(2,0,4)]),(7,[(2,0,4)]),(30,[(2,0,4)]),(5,[(2,0,4)]),(0,[(2,2,5)]),(1,[(2,2,5)]),(0,[(1,2,3),(3,3,5),(2,19,39)]),(15,[(2,19,39)]),(15,[(2,2,5)]),(24,[(2,2,5)]),(3,[(2,2,5)]),(2,[(1,3,5)]),(0,[(1,3,5)]),(1,[(1,3,5)]),(24,[(1,3,5)]),(3,[(1,3,5)]),(24,[(0,0,24)]),(38,[(0,0,24)]),(0,[(0,2,6),(2,1,29)]),(6,[(0,2,6),(2,1,29)]),(24,[(0,2,5),(0,0,2)]),(15,[(0,0,2),(0,2,5)]),(6,[(1,3,27)]),(5,[(1,3,27)]),(16,[(0,2,5)]),(24,[(0,0,2),(0,0,35)]),(2,[(1,3,4),(0,0,35)]),(38,[(0,0,2),(0,0,35)]),(24,[(3,1,35)]),(0,[(1,3,4),(2,35,58)]),(24,[(0,0,2),(2,35,58)]),(38,[(0,0,2),(2,35,58)]),(6,[(1,3,4),(2,35,58)]),(24,[(3,3,5),(0,0,2)]),(2,[(1,3,131)]),(0,[(2,3,58)]),(2,[(2,3,58)]),(6,[(2,3,58)]),(24,[(0,0,2),(2,3,58)]),(30,[(0,0,2),(2,3,58)]),(5,[(0,0,2),(2,3,58)]),(0,[(1,2,3),(3,3,131)]),(2,[(3,3,131)]),(6,[(1,2,3),(3,3,131)]),(2,[(1,4,159)]),(9,[(2,0,2)]),(24,[(0,1,2),(2,0,2)]),(30,[(0,1,2),(2,0,2)]),(5,[(0,1,2),(2,0,2)]),(5,[(2,0,2)]),(30,[(2,0,2)]),(15,[(2,0,2)]),(30,[(1,1,3),(0,2,13)]),(24,[(2,0,2)]),(3,[(2,0,2)]),(0,[(1,1,59)]),(24,[(2,0,2),(1,1,59)]),(30,[(2,0,2),(1,1,59)]),(5,[(2,0,2),(1,1,59)]),(6,[(1,1,59)]),(0,[(2,1,59)]),(24,[(2,0,2),(2,1,59)]),(30,[(2,0,2),(2,1,59)]),(5,[(2,0,2),(2,1,59)]),(6,[(2,1,59)]),(24,[(3,3,5),(2,0,2)]),(38,[(2,0,2)]),(0,[(3,3,5),(1,39,59)]),(15,[(2,0,2),(1,39,59)]),(24,[(3,3,5),(2,0,2),(1,39,59)]),(5,[(2,0,2),(1,39,59)]),(0,[(1,3,59)]),(24,[(2,0,2),(1,3,59)]),(30,[(2,0,2),(1,3,59)]),(5,[(2,0,2),(1,3,59)]),(6,[(1,3,59)]),(15,[(0,1,2)]),(2,[(0,0,3)]),(9,[(0,0,3)]),(13,[(0,0,3)]),(5,[(0,1,2),(0,0,3)]),(24,[(0,0,3)]),(3,[(0,0,3)]),(24,[(0,1,2)]),(3,[(0,1,2)]),(30,[(0,0,3)]),(5,[(0,0,3)]),(30,[(0,1,2)]),(5,[(0,1,2)]),(0,[(0,1,2),(1,8,60)]),(2,[(0,0,3),(1,8,60)]),(6,[(0,1,2),(1,8,60)]),(5,[(0,1,2),(0,0,3),(1,8,60)]),(5,[(3,1,2),(0,0,3)]),(0,[(3,1,2),(1,3,11)]),(6,[(3,1,2),(1,3,11)]),(0,[(3,1,2),(1,11,60)]),(2,[(0,0,3),(1,11,60)]),(6,[(3,1,2),(1,11,60)]),(24,[(2,1,3),(0,0,3)]),(30,[(2,1,3),(0,0,3)]),(5,[(2,1,3),(0,0,3)]),(0,[(2,1,3),(0,2,5)]),(0,[(2,1,60)]),(24,[(0,0,3),(2,1,60)]),(30,[(0,0,3),(2,1,60)]),(5,[(0,0,3),(2,1,60)]),(0,[(0,2,5),(2,1,60)]),(2,[(0,0,3),(2,1,60)]),(38,[(0,0,3),(2,1,60)]),(6,[(2,1,60)]),(24,[(2,2,3),(0,0,3)]),(30,[(2,2,3),(0,0,3)]),(5,[(2,2,3),(0,0,3)]),(24,[(0,2,5),(0,0,3)]),(38,[(0,0,3)]),(2,[(0,0,3),(1,3,27)]),(24,[(0,0,3),(0,2,5),(1,3,27)]),(19,[(0,2,5)]),(5,[(0,0,3),(1,3,27)]),(0,[(0,2,5),(1,27,60)]),(2,[(0,0,3),(1,27,60)]),(24,[(0,2,5),(0,0,3),(1,27,60)]),(5,[(0,0,3),(1,27,60)]),(6,[(1,27,60)]),(0,[(2,2,60)]),(24,[(0,0,3),(2,2,60)]),(30,[(0,0,3),(2,2,60)]),(5,[(0,0,3),(2,2,60)]),(6,[(2,2,60)]),(9,[(2,0,3)]),(13,[(2,0,3)]),(5,[(2,0,3),(0,1,2),(2,0,8)]),(5,[(0,1,2),(2,0,8)]),(2,[(2,0,3)]),(5,[(0,1,2),(2,0,3)]),(24,[(2,0,3)]),(15,[(0,1,2),(1,4,8)]),(0,[(0,1,2),(1,4,8)]),(3,[(2,0,3)]),(1,[(1,4,8)]),(6,[(0,1,2),(1,4,8)]),(2,[(1,4,8)]),(5,[(2,0,3),(0,1,2),(1,4,8)]),(30,[(0,1,2),(1,4,8)]),(5,[(0,1,2),(1,4,8)]),(5,[(1,1,2),(2,0,3)]),(15,[(2,1,2)]),(5,[(2,1,2),(2,0,3)]),(24,[(2,1,2)]),(3,[(2,1,2)]),(30,[(2,1,2)]),(5,[(2,1,2)]),(5,[(3,1,2),(2,0,3)]),(24,[(0,1,3),(2,0,3)]),(30,[(0,1,3),(2,0,3)]),(5,[(0,1,3),(2,0,3)]),(0,[(0,1,3),(0,2,5)]),(0,[(0,1,3),(0,2,5),(1,12,27)]),(1,[(0,2,5),(1,12,27)]),(24,[(2,1,3),(2,0,3)]),(30,[(2,1,3),(2,0,3)]),(5,[(2,1,3),(2,0,3)]),(38,[(2,0,3)]),(5,[(1,1,4),(2,0,3)]),(5,[(2,1,4),(2,0,3)]),(0,[(3,3,7),(1,1,44)]),(6,[(3,3,7),(1,1,44)]),(0,[(3,3,6),(2,1,42)]),(6,[(3,3,6),(2,1,42)]),(24,[(0,2,3),(2,0,3)]),(30,[(0,2,3),(2,0,3)]),(5,[(0,2,3),(2,0,3)]),(24,[(2,2,3),(2,0,3)]),(30,[(2,2,3),(2,0,3)]),(5,[(2,2,3),(2,0,3)]),(24,[(3,1,24)]),(5,[(1,2,4),(2,0,3)]),(30,[(1,2,4),(2,0,3)]),(6,[(2,2,4),(1,1,25)]),(5,[(2,2,4),(2,0,3)]),(24,[(0,2,5),(2,0,3)]),(2,[(2,0,3),(1,3,27)]),(24,[(2,0,3),(0,2,5),(1,3,27)]),(5,[(2,0,3),(1,3,27)]),(2,[(2,0,18)]),(15,[(2,2,115)]),(24,[(3,3,5),(2,0,3)]),(2,[(0,0,4)]),(9,[(0,0,4)]),(30,[(0,1,2),(0,0,4)]),(5,[(0,1,2),(0,0,4)]),(13,[(0,0,4)]),(38,[(0,1,2)]),(15,[(0,0,4)]),(30,[(0,0,4)]),(5,[(0,0,4)]),(0,[(0,1,2),(1,8,62)]),(2,[(0,0,4),(1,8,62)]),(30,[(0,1,2),(0,0,4),(1,8,62)]),(5,[(0,1,2),(0,0,4),(1,8,62)]),(6,[(0,1,2),(1,8,62)]),(1,[(0,0,4)]),(7,[(0,0,4)]),(30,[(0,0,4),(1,1,2),(0,0,9)]),(5,[(0,0,4),(1,1,2),(0,0,9)]),(24,[(1,1,2),(0,0,9)]),(38,[(1,1,2),(0,0,9)]),(18,[(0,0,4)]),(30,[(1,1,2),(0,0,4)]),(5,[(1,1,2),(0,0,4)]),(38,[(1,1,2)]),(30,[(2,1,2),(0,0,4)]),(5,[(2,1,2),(0,0,4)]),(38,[(2,1,2)]),(30,[(3,1,2),(0,0,4)]),(5,[(3,1,2),(0,0,4)]),(38,[(3,1,2)]),(30,[(0,1,3),(0,0,4)]),(5,[(0,1,3),(0,0,4)]),(38,[(0,1,3)]),(0,[(0,1,3),(1,12,62)]),(30,[(0,1,3),(0,0,4),(1,12,62)]),(5,[(0,1,3),(0,0,4),(1,12,62)]),(6,[(0,1,3),(1,12,62)]),(15,[(0,0,4),(0,0,1)]),(40,[]),(38,[(0,0,1),(1,3,6),(0,0,40)]),(30,[(1,1,3),(0,0,4)]),(5,[(1,1,3),(0,0,4)]),(38,[(1,1,3)]),(30,[(2,1,3),(0,0,4)]),(5,[(2,1,3),(0,0,4)]),(38,[(2,1,3)]),(30,[(3,1,3),(0,0,4)]),(5,[(3,1,3),(0,0,4)]),(38,[(3,1,3)]),(30,[(0,2,3),(0,0,4)]),(5,[(0,2,3),(0,0,4)]),(38,[(0,2,3)]),(0,[(0,2,3),(1,18,62)]),(2,[(0,0,4),(1,18,62)]),(30,[(0,2,3),(0,0,4),(1,18,62)]),(5,[(0,2,3),(0,0,4),(1,18,62)]),(6,[(0,2,3),(1,18,62)]),(15,[(0,0,4),(0,0,19)]),(30,[(0,0,4),(1,2,3),(0,0,19)]),(5,[(0,0,4),(1,2,3),(0,0,19)]),(38,[(1,2,3),(0,0,19)]),(30,[(1,2,3),(0,0,4)]),(5,[(1,2,3),(0,0,4)]),(38,[(1,2,3)]),(30,[(2,2,3),(0,0,4)]),(5,[(2,2,3),(0,0,4)]),(38,[(2,2,3)]),(30,[(3,2,3),(0,0,4)]),(5,[(3,2,3),(0,0,4)]),(38,[]),(9,[(2,0,4)]),(30,[(0,1,2),(2,0,4)]),(5,[(0,1,2),(2,0,4)]),(13,[(2,0,4)]),(0,[(0,1,2),(1,3,8)]),(24,[(0,1,2),(1,3,8)]),(33,[(2,0,4)]),(6,[(0,1,2),(1,3,8)]),(5,[(2,0,4),(0,1,2),(1,3,8)]),(0,[(0,1,2),(1,8,63)]),(2,[(2,0,4),(1,8,63)]),(30,[(0,1,2),(2,0,4),(1,8,63)]),(5,[(0,1,2),(2,0,4),(1,8,63)]),(6,[(0,1,2),(1,8,63)]),(30,[(1,1,2),(2,0,4)]),(5,[(1,1,2),(2,0,4)]),(30,[(2,1,2),(2,0,4)]),(5,[(2,1,2),(2,0,4)]),(30,[(3,1,2),(2,0,4)]),(5,[(3,1,2),(2,0,4)]),(24,[(3,1,2),(1,3,11)]),(30,[(0,1,3),(2,0,4)]),(5,[(0,1,3),(2,0,4)]),(18,[(2,0,4)]),(0,[(0,1,3),(1,12,63)]),(30,[(0,1,3),(2,0,4),(1,12,63)]),(5,[(0,1,3),(2,0,4),(1,12,63)]),(6,[(0,1,3),(1,12,63)]),(30,[(1,1,3),(2,0,4)]),(5,[(1,1,3),(2,0,4)]),(0,[(0,2,5),(1,3,6)]),(0,[(1,1,3),(0,2,5)]),(24,[(1,1,3),(0,2,5)]),(15,[(0,2,5),(2,0,4)]),(0,[(1,3,6),(0,2,5),(1,3,27)]),(0,[(1,1,3),(0,2,5),(1,3,27)]),(24,[(1,1,3),(0,2,5),(1,3,27)]),(15,[(2,0,4),(0,2,5)]),(0,[(1,1,3),(3,3,5)]),(24,[(1,1,3),(3,3,5)]),(36,[(2,0,4)]),(2,[(3,3,5),(2,0,4)]),(0,[(1,3,6),(2,5,63)]),(24,[(2,5,63)]),(0,[(2,5,63)]),(0,[(1,1,3),(2,5,63)]),(24,[(1,1,3),(2,5,63)]),(10,[(2,5,63)]),(15,[(2,0,4),(2,5,63)]),(2,[(2,0,4),(2,5,63)]),(0,[(1,3,6),(2,5,63),(1,3,284)]),(24,[(2,5,63),(1,3,284)]),(0,[(1,1,3),(2,5,63),(1,3,284)]),(24,[(1,1,3),(2,5,63),(1,3,284)]),(2,[(2,0,4),(2,5,63),(1,3,284)]),(3,[(1,1,3),(1,3,284)]),(8,[]),(24,[(1,1,3),(2,13,63)]),(30,[(2,1,3),(2,0,4)]),(5,[(2,1,3),(2,0,4)]),(24,[(2,1,3),(0,2,5)]),(0,[(2,1,3),(3,3,5)]),(24,[(2,1,3),(3,3,5)]),(0,[(2,1,3),(2,5,63)]),(24,[(2,1,3),(2,5,63)]),(30,[(3,1,3),(2,0,4)]),(5,[(3,1,3),(2,0,4)]),(0,[(1,1,63)]),(24,[(1,1,63)]),(30,[(2,0,4),(1,1,63)]),(5,[(2,0,4),(1,1,63)]),(39,[]),(6,[(1,1,63)]),(0,[(1,1,63),(3,3,278)]),(24,[(1,1,63),(3,3,278)]),(6,[(1,1,63),(3,3,278)]),(3,[(3,3,278)]),(0,[(2,1,63)]),(24,[(2,1,63)]),(30,[(2,0,4),(2,1,63)]),(5,[(2,0,4),(2,1,63)]),(6,[(2,1,63)]),(0,[(1,1,3),(2,13,63),(1,3,332)]),(6,[(1,1,3),(2,13,63),(1,3,332)]),(30,[(0,2,3),(2,0,4)]),(5,[(0,2,3),(2,0,4)]),(0,[(0,2,3),(1,1,18)]),(24,[(0,2,3),(1,1,18)]),(6,[(0,2,3),(1,1,18)]),(0,[(0,2,3),(1,18,63)]),(2,[(2,0,4),(1,18,63)]),(30,[(0,2,3),(2,0,4),(1,18,63)]),(5,[(0,2,3),(2,0,4),(1,18,63)]),(6,[(0,2,3),(1,18,63)]),(30,[(1,2,3),(2,0,4)]),(5,[(1,2,3),(2,0,4)]),(30,[(2,2,3),(2,0,4)]),(5,[(2,2,3),(2,0,4)]),(30,[(3,2,3),(2,0,4)]),(5,[(3,2,3),(2,0,4)]),(2,[(2,0,4),(1,3,27)]),(4,[(1,3,27)]),(5,[(2,0,4),(1,3,27)]),(0,[(0,2,5),(1,27,63)]),(24,[(0,2,5),(1,27,63)]),(2,[(2,0,4),(1,27,63)]),(5,[(2,0,4),(1,27,63)]),(0,[(1,2,63)]),(24,[(1,2,63)]),(30,[(2,0,4),(1,2,63)]),(5,[(2,0,4),(1,2,63)]),(0,[(1,2,63),(3,1,280)]),(24,[(1,2,63),(3,1,280)]),(3,[(3,1,280)]),(6,[(1,2,63),(3,1,280)]),(6,[(1,2,63)]),(0,[(1,2,63),(2,5,63)]),(18,[(2,0,4),(2,5,63)]),(0,[(2,2,63)]),(24,[(2,2,63)]),(30,[(2,0,4),(2,2,63)]),(5,[(2,0,4),(2,2,63)]),(6,[(2,2,63)]),(2,[(2,0,4),(3,3,5)]),(15,[(2,0,4),(2,2,39)]),(6,[(2,2,39)]),(4,[(3,3,5)]),(19,[(2,2,39)]),(5,[(2,0,4),(2,2,39)]),(0,[(3,3,5),(2,2,39),(1,63,139)]),(2,[(2,0,4),(3,3,5),(1,63,139)]),(15,[(2,0,4),(2,2,39),(1,63,139)]),(23,[]),(6,[(2,2,39),(1,63,139)]),(30,[(2,0,4),(1,63,139)]),(0,[(3,3,5),(1,39,63)]),(24,[(3,3,5),(1,39,63)]),(15,[(2,0,4),(1,39,63)]),(21,[(2,0,4)]),(5,[(2,0,4),(1,39,63)]),(0,[(1,3,63)]),(24,[(1,3,63)]),(30,[(2,0,4),(1,3,63)]),(5,[(2,0,4),(1,3,63)]),(6,[(1,3,63)]),(0,[(2,3,63)]),(24,[(2,3,63)]),(30,[(2,0,4),(2,3,63)]),(5,[(2,0,4),(2,3,63)]),(0,[(1,1,3),(2,13,63),(1,1,332)]),(6,[(2,3,63)]),(0,[(2,5,63),(2,2,284)]),(24,[(2,5,63),(2,2,284)]),(19,[(2,2,284)]),(3,[(2,2,284)]),(6,[(2,2,284)]),(5,[(2,0,4),(2,2,284)]),(0,[(2,5,63),(1,3,284)]),(4,[(1,3,284)]),(3,[(1,3,284)]),(5,[(2,0,4),(1,3,284)]),(38,[(1,1,63)]),(38,[(2,1,63)]),(38,[(2,2,63)]),(38,[(1,3,63)]),(2,[(2,0,8)]),(24,[(0,1,2),(2,0,8)]),(30,[(0,1,2),(2,0,8)]),(0,[(0,1,2),(1,1,2)]),(24,[(0,1,2),(1,1,2)]),(30,[(0,1,2),(1,1,2)]),(5,[(0,1,2),(1,1,2)]),(0,[(0,1,2),(1,1,2),(3,8,9)]),(24,[(0,1,2),(1,1,2),(3,8,9)]),(30,[(0,1,2),(1,1,2),(3,8,9)]),(5,[(0,1,2),(1,1,2),(3,8,9)]),(0,[(0,1,2),(3,1,2)]),(24,[(0,1,2),(3,1,2)]),(30,[(0,1,2),(3,1,2)]),(5,[(0,1,2),(3,1,2)]),(32,[(1,4,8)]),(24,[(0,1,2),(3,1,3)]),(0,[(0,1,2),(0,2,5)]),(24,[(0,1,2),(0,2,5)]),(15,[(0,1,2),(0,2,5)]),(0,[(0,2,5),(0,1,2),(1,4,8)]),(18,[(1,4,8)]),(24,[(0,2,5),(0,1,2)]),(0,[(0,1,2),(2,2,5)]),(24,[(0,1,2),(2,2,5)]),(9,[(2,2,5)]),(24,[(1,2,3),(3,3,5),(2,19,39)]),(0,[(2,2,5),(0,1,2),(1,4,8)]),(24,[(2,2,5),(0,1,2)]),(24,[(0,0,35)]),(24,[(0,1,2),(3,1,35)]),(2,[(1,3,4),(3,1,35)]),(38,[(0,1,2),(3,1,35)]),(24,[(0,1,2),(3,8,35)]),(2,[(1,3,4),(3,8,35)]),(38,[(0,1,2),(3,8,35)]),(24,[(2,0,36)]),(24,[(0,1,2),(1,8,36)]),(0,[(0,1,2),(1,3,5)]),(24,[(0,1,2),(1,3,5)]),(9,[(1,3,5)]),(38,[(0,1,2),(0,2,158)]),(38,[(0,1,2),(1,3,8),(0,2,158)]),(2,[(1,3,8),(1,3,27)]),(5,[(0,1,2),(1,3,8)]),(30,[(0,1,2),(1,3,8),(0,2,158)]),(30,[(0,1,2),(0,2,158)]),(3,[(0,2,5),(1,3,27),(0,2,158)]),(15,[(0,1,2),(1,4,8),(0,2,5)]),(2,[(1,4,8),(1,3,27)]),(30,[(0,1,2),(1,4,8),(0,2,158)]),(0,[(1,3,5),(0,1,2),(1,3,8)]),(2,[(1,3,5),(1,3,8)]),(24,[(1,3,5),(0,1,2),(1,3,8)]),(0,[(1,3,5),(0,1,2),(1,4,8)]),(2,[(1,3,5),(1,4,8)]),(24,[(1,3,5),(0,1,2)]),(0,[(0,1,2),(3,3,5)]),(24,[(0,1,2),(3,3,5)]),(0,[(3,3,5),(0,1,2),(1,4,8)]),(2,[(3,3,5),(1,4,8)]),(24,[(3,3,5),(0,1,2)]),(2,[(1,3,8)]),(30,[(0,1,2),(1,3,8)]),(0,[(1,3,6),(1,2,3),(0,40,131)]),(6,[(1,3,6),(1,2,3),(0,40,131)]),(0,[(0,1,2),(1,3,8),(1,4,8)]),(5,[(0,1,2),(1,3,8),(1,4,8)]),(0,[(0,1,2),(2,3,8)]),(2,[(2,3,8)]),(5,[(0,1,2),(2,3,8)]),(24,[(0,1,2),(2,3,8)]),(0,[(0,1,2),(2,3,8),(2,4,8)]),(15,[(0,1,2),(2,4,8)]),(0,[(0,1,2),(2,4,8)]),(2,[(2,4,8)]),(1,[(2,4,8)]),(38,[(0,1,2),(2,3,8)]),(5,[(0,1,2),(2,3,8),(2,4,8)]),(30,[(0,1,2),(2,4,8)]),(5,[(0,1,2),(2,4,8)]),(30,[(0,1,2),(2,3,8)]),(0,[(2,2,3),(0,1,22)]),(2,[(0,1,22)]),(15,[(0,1,22)]),(24,[(2,2,3),(0,1,22)]),(30,[(2,2,3),(0,1,22)]),(5,[(2,2,3),(0,1,22)]),(2,[(1,4,8),(0,0,70)]),(9,[(0,0,70)]),(30,[(0,1,2),(1,4,8),(0,0,70)]),(5,[(0,1,2),(1,4,8),(0,0,70)]),(24,[(0,1,2),(0,0,70)]),(13,[(0,0,70)]),(30,[(1,1,2),(0,0,9)]),(5,[(1,1,2),(0,0,9)]),(0,[(3,3,5),(1,1,2)]),(15,[(1,1,2),(0,0,9)]),(24,[(3,3,5),(1,1,2),(0,0,9)]),(0,[(1,1,2),(2,1,3)]),(0,[(1,1,2),(1,3,5)]),(24,[(1,1,2),(1,3,5)]),(0,[(1,3,5),(1,1,2)]),(24,[(1,3,5),(1,1,2),(0,0,9)]),(4,[(1,3,5)]),(0,[(1,1,2),(1,3,5),(0,9,38)]),(24,[(1,1,2),(1,3,5),(0,9,38)]),(15,[(1,1,2),(0,9,38)]),(30,[(1,1,2),(0,9,38)]),(0,[(1,1,2),(3,3,5)]),(24,[(1,1,2),(3,3,5)]),(0,[(1,1,2),(3,3,5),(2,9,39)]),(15,[(1,1,2),(2,9,39)]),(24,[(1,1,2),(3,3,5),(2,9,39)]),(5,[(1,1,2),(2,9,39)]),(0,[(1,1,2),(3,3,9)]),(24,[(1,1,2),(3,3,9)]),(24,[(2,1,2),(2,0,10)]),(30,[(2,1,2),(2,0,10)]),(5,[(2,1,2),(2,0,10)]),(0,[(3,3,5),(2,1,2)]),(0,[(2,1,2),(3,1,2)]),(24,[(2,1,2),(3,1,2)]),(30,[(2,1,2),(3,1,2)]),(5,[(2,1,2),(3,1,2)]),(0,[(2,1,2),(1,1,3)]),(0,[(2,1,2),(1,3,5)]),(24,[(2,1,2),(1,3,5)]),(15,[(2,1,2),(0,2,5)]),(38,[(2,1,2),(0,2,158)]),(30,[(2,1,2),(0,2,158)]),(6,[(2,1,2),(1,10,187)]),(5,[(2,1,2),(1,10,187)]),(0,[(2,1,2),(1,3,5),(3,10,38)]),(24,[(2,1,2),(1,3,5),(3,10,38)]),(15,[(2,1,2),(3,10,38)]),(30,[(2,1,2),(3,10,38)]),(24,[(2,1,2),(3,3,5)]),(0,[(2,1,2),(3,3,5),(1,10,39)]),(15,[(2,1,2),(1,10,39)]),(24,[(2,1,2),(3,3,5),(1,10,39)]),(5,[(2,1,2),(1,10,39)]),(0,[(2,1,2),(1,3,10)]),(24,[(2,1,2),(1,3,10)]),(30,[(2,1,2),(1,3,10)]),(5,[(2,1,2),(1,3,10)]),(2,[(2,0,11)]),(24,[(3,1,2),(2,0,11)]),(30,[(3,1,2),(2,0,11)]),(5,[(3,1,2),(2,0,11)]),(24,[(3,1,2),(0,1,3)]),(0,[(3,1,2),(0,2,5)]),(24,[(3,1,2),(0,2,5)]),(0,[(3,1,2),(2,2,5)]),(24,[(3,1,2),(2,2,5)]),(24,[(3,1,2),(0,1,35)]),(38,[(3,1,2),(0,1,35)]),(24,[(3,1,2),(3,11,35)]),(38,[(3,1,2),(3,11,35)]),(0,[(3,1,2),(1,3,5)]),(24,[(3,1,2),(1,3,5)]),(0,[(3,1,2),(3,3,5)]),(24,[(3,1,2),(3,3,5)]),(2,[(1,3,11)]),(13,[(0,0,94)]),(0,[(3,1,2),(2,3,11)]),(2,[(2,3,11)]),(24,[(3,1,2),(2,3,11)]),(30,[(3,1,2),(2,3,11)]),(5,[(3,1,2),(2,3,11)]),(0,[(2,2,3),(3,1,22)]),(2,[(3,1,22)]),(15,[(3,1,22)]),(24,[(2,2,3),(3,1,22)]),(30,[(2,2,3),(3,1,22)]),(5,[(2,2,3),(3,1,22)]),(24,[(0,1,3),(2,0,12)]),(30,[(0,1,3),(2,0,12)]),(5,[(0,1,3),(2,0,12)]),(0,[(0,2,5),(0,1,3)]),(2,[(0,1,3),(2,0,12)]),(38,[(0,1,3),(2,0,12)]),(0,[(0,1,3),(1,1,3)]),(24,[(0,1,3),(1,1,3)]),(30,[(0,1,3),(1,1,3)]),(5,[(0,1,3),(1,1,3)]),(0,[(0,1,3),(1,1,3),(3,12,13)]),(24,[(0,1,3),(1,1,3),(3,12,13)]),(30,[(0,1,3),(1,1,3),(3,12,13)]),(5,[(0,1,3),(1,1,3),(3,12,13)]),(24,[(0,1,3),(0,2,5)]),(0,[(0,2,5),(0,1,3),(1,4,12)]),(5,[(0,1,3),(1,4,12),(0,0,250)]),(18,[(0,0,250)]),(30,[(0,1,3),(1,4,12),(0,0,250)]),(24,[(0,2,5),(0,1,3)]),(2,[(0,1,3),(1,12,27)]),(24,[(0,1,3),(0,2,5),(1,12,27)]),(6,[(0,1,3),(1,12,27)]),(5,[(0,1,3),(1,12,27)]),(0,[(0,1,3),(2,2,5)]),(24,[(0,1,3),(2,2,5)]),(0,[(2,2,5),(0,1,3),(1,4,12)]),(24,[(2,2,5),(0,1,3)]),(0,[(0,1,3),(2,2,5),(1,12,28)]),(2,[(0,1,3),(1,12,28)]),(24,[(0,1,3),(2,2,5),(1,12,28)]),(30,[(0,1,3),(1,12,28)]),(0,[(0,1,3),(2,2,12)]),(24,[(0,1,3),(2,2,12)]),(30,[(0,1,3),(2,2,12)]),(5,[(0,1,3),(2,2,12)]),(9,[(0,0,250)]),(15,[(0,0,250)]),(24,[(0,1,3),(0,0,250)]),(0,[(0,2,5),(1,3,6),(1,27,88)]),(1,[(0,2,5),(1,27,88)]),(6,[(1,3,6),(0,2,88),(1,4,221)]),(6,[(1,3,6),(0,2,88)]),(6,[(1,3,6),(1,2,88),(3,4,222)]),(6,[(1,3,6),(1,2,88)]),(6,[(1,3,6),(2,2,88)]),(6,[(1,3,6),(3,2,88)]),(0,[(3,3,5),(1,3,6)]),(6,[(1,3,6),(1,4,88)]),(6,[(1,3,6),(3,4,88)]),(0,[(1,3,6),(2,5,88)]),(10,[(2,5,88)]),(15,[(0,0,1),(2,5,88)]),(2,[(1,1,3),(1,4,105)]),(5,[(1,1,3),(0,2,13),(1,4,105)]),(30,[(1,1,3),(0,2,13),(1,4,105)]),(5,[(1,1,3),(0,2,13)]),(30,[(1,1,3),(3,2,13)]),(5,[(1,1,3),(3,2,13)]),(0,[(1,1,3),(2,1,3)]),(24,[(1,1,3),(2,1,3)]),(30,[(1,1,3),(2,1,3)]),(5,[(1,1,3),(2,1,3)]),(30,[(1,1,3),(1,2,4)]),(24,[(1,1,3),(0,13,24)]),(15,[(1,2,4),(0,13,24)]),(38,[(1,1,3),(0,13,24)]),(30,[(1,1,3),(1,2,4),(0,13,24)]),(24,[(2,0,25)]),(0,[(0,2,5),(1,1,3),(0,2,13)]),(15,[(0,2,5),(0,2,13)]),(38,[(1,1,3),(0,2,13)]),(24,[(0,2,5),(1,1,3),(0,2,13)]),(6,[(1,1,3),(0,2,13),(1,3,27)]),(2,[(1,1,3),(1,3,27)]),(15,[(0,2,13),(0,2,5)]),(5,[(1,1,3),(0,2,13),(1,3,27)]),(5,[(1,1,3),(1,3,27)]),(0,[(1,1,3),(2,2,5)]),(24,[(1,1,3),(2,2,5)]),(0,[(2,2,5),(1,3,6)]),(15,[(0,2,13)]),(24,[(1,1,3),(0,2,13)]),(0,[(1,1,3),(0,2,13),(1,4,105)]),(1,[(1,4,105)]),(0,[(1,3,6),(0,2,88),(1,62,221)]),(15,[(0,2,13),(1,4,105)]),(32,[(1,4,105)]),(7,[(1,4,105)]),(0,[(3,3,7),(1,44,58)]),(15,[(3,2,13)]),(24,[(1,1,3),(3,2,13)]),(0,[(1,1,3),(1,3,5)]),(24,[(1,1,3),(1,3,5)]),(0,[(1,3,5),(1,3,6)]),(0,[(0,2,5),(1,3,27),(0,2,158)]),(24,[(0,2,5),(1,3,27),(0,2,158)]),(30,[(0,2,158)]),(5,[(2,2,39)]),(0,[(0,2,5),(3,3,6)]),(0,[(3,3,5),(3,3,6)]),(0,[(2,1,3),(3,1,3)]),(24,[(2,1,3),(3,1,3)]),(30,[(2,1,3),(3,1,3)]),(5,[(2,1,3),(3,1,3)]),(0,[(2,1,3),(1,1,4)]),(24,[(2,1,3),(3,14,16)]),(38,[(2,1,3),(3,14,16)]),(30,[(2,1,3),(1,2,4)]),(24,[(2,1,3),(3,14,24)]),(15,[(1,2,4),(3,14,24)]),(38,[(2,1,3),(3,14,24)]),(0,[(2,1,3),(2,2,5)]),(24,[(2,1,3),(2,2,5)]),(0,[(2,1,3),(1,3,5)]),(24,[(2,1,3),(1,3,5)]),(0,[(0,2,5),(2,3,6)]),(0,[(2,3,6),(0,2,5),(1,3,27)]),(0,[(3,1,3),(0,2,5)]),(24,[(3,1,3),(0,2,5)]),(0,[(3,1,3),(0,2,5),(1,3,27)]),(2,[(3,1,3),(1,3,27)]),(24,[(3,1,3),(0,2,5),(1,3,27)]),(5,[(3,1,3),(1,3,27)]),(38,[(3,1,3),(3,15,158)]),(30,[(3,1,3),(3,15,158)]),(0,[(3,1,3),(0,2,5),(1,15,27)]),(2,[(3,1,3),(1,15,27)]),(24,[(3,1,3),(0,2,5),(1,15,27)]),(5,[(3,1,3),(1,15,27)]),(0,[(3,1,3),(2,2,5)]),(24,[(3,1,3),(2,2,5)]),(0,[(3,1,3),(2,2,5),(1,15,28)]),(2,[(3,1,3),(1,15,28)]),(24,[(3,1,3),(2,2,5),(1,15,28)]),(30,[(3,1,3),(1,15,28)]),(19,[(2,2,5)]),(0,[(3,1,3),(2,2,15)]),(24,[(3,1,3),(2,2,15)]),(30,[(3,1,3),(2,2,15)]),(5,[(3,1,3),(2,2,15)]),(3,[(0,2,101)]),(0,[(1,4,6),(0,2,101)]),(3,[(2,2,101)]),(0,[(1,4,6),(2,2,101)]),(3,[(0,0,113)]),(0,[(1,1,4),(3,3,16)]),(0,[(1,1,4),(2,2,5)]),(0,[(2,2,5),(1,4,6)]),(24,[(2,2,5),(0,0,1)]),(0,[(1,1,4),(2,2,5),(2,16,28)]),(2,[(1,1,4),(2,16,28)]),(24,[(2,2,5),(2,16,28)]),(30,[(1,1,4),(2,16,28)]),(0,[(1,1,4),(0,2,16)]),(24,[(0,2,16)]),(30,[(1,1,4),(0,2,16)]),(5,[(1,1,4),(0,2,16)]),(38,[(0,2,16)]),(0,[(1,1,4),(1,3,5)]),(0,[(1,3,5),(1,4,6)]),(24,[(1,3,5),(0,0,1)]),(0,[(1,1,4),(1,3,5),(0,16,38)]),(24,[(1,3,5),(0,16,38)]),(15,[(1,1,4),(0,16,38)]),(30,[(1,1,4),(0,16,38)]),(24,[(3,3,16)]),(38,[(3,3,16)]),(24,[(2,0,17)]),(30,[(2,1,4),(2,0,17)]),(5,[(2,1,4),(2,0,17)]),(38,[(2,0,17)]),(0,[(2,1,4),(2,2,5)]),(0,[(2,1,4),(2,2,17)]),(24,[(2,2,17)]),(30,[(2,1,4),(2,2,17)]),(5,[(2,1,4),(2,2,17)]),(38,[(2,2,17)]),(0,[(2,1,4),(1,3,5)]),(0,[(2,1,4),(1,3,17)]),(24,[(1,3,17)]),(30,[(2,1,4),(1,3,17)]),(5,[(2,1,4),(1,3,17)]),(38,[(1,3,17)]),(24,[(0,2,3),(2,0,18)]),(30,[(0,2,3),(2,0,18)]),(5,[(0,2,3),(2,0,18)]),(2,[(1,1,18)]),(30,[(0,2,3),(1,1,18)]),(5,[(0,2,3),(1,1,18)]),(0,[(2,2,5),(0,2,3),(1,1,18)]),(0,[(0,2,3),(2,1,18)]),(2,[(2,1,18)]),(24,[(0,2,3),(2,1,18)]),(30,[(0,2,3),(2,1,18)]),(5,[(0,2,3),(2,1,18)]),(0,[(0,2,5),(0,2,3),(2,1,18)]),(38,[(0,2,3),(2,1,18)]),(0,[(0,2,3),(0,2,5)]),(24,[(0,2,3),(0,2,5)]),(0,[(0,2,3),(0,2,5),(1,3,27)]),(24,[(0,2,3),(0,2,5),(1,3,27)]),(25,[(0,2,5),(1,3,27)]),(2,[(1,4,18),(1,3,27)]),(5,[(0,2,3),(1,3,27)]),(6,[(0,2,3),(1,4,18),(1,3,27)]),(5,[(0,2,3),(1,4,18),(1,3,27)]),(0,[(0,2,5),(0,2,3),(1,4,18)]),(24,[(0,2,5),(0,2,3)]),(0,[(0,2,3),(2,2,5)]),(24,[(0,2,3),(2,2,5)]),(38,[(0,2,3),(1,2,3)]),(30,[(0,2,3),(1,2,3)]),(0,[(2,2,5),(0,2,3),(1,4,18)]),(24,[(2,2,5),(0,2,3)]),(13,[(0,0,118)]),(2,[(1,4,18),(0,0,118)]),(15,[(0,0,118)]),(30,[(0,2,3),(1,4,18),(0,0,118)]),(5,[(0,2,3),(1,4,18),(0,0,118)]),(24,[(0,2,3),(0,0,118)]),(30,[(1,2,3),(0,0,19)]),(5,[(1,2,3),(0,0,19)]),(0,[(3,3,5),(1,2,3)]),(24,[(3,3,5),(1,2,3),(0,0,19)]),(0,[(1,2,3),(0,1,19)]),(15,[(0,1,19)]),(24,[(1,2,3),(0,1,19)]),(30,[(1,2,3),(0,1,19)]),(5,[(1,2,3),(0,1,19)]),(38,[(1,2,3),(0,1,19)]),(24,[(1,2,3),(0,1,19),(3,3,5)]),(15,[(3,1,19)]),(30,[(1,2,3),(3,1,19)]),(5,[(1,2,3),(3,1,19)]),(24,[(1,2,3),(3,1,19),(1,3,5)]),(0,[(1,2,3),(1,3,5)]),(24,[(1,2,3),(1,3,5)]),(0,[(1,3,5),(1,2,3)]),(24,[(1,3,5),(1,2,3),(0,0,19)]),(38,[(1,2,3),(0,2,158)]),(30,[(1,2,3),(0,2,158)]),(0,[(1,2,3),(3,3,5)]),(24,[(1,2,3),(3,3,5)]),(0,[(1,2,3),(3,3,5),(2,2,39)]),(24,[(1,2,3),(3,3,5),(2,2,39)]),(5,[(1,2,3),(2,2,39)]),(2,[(2,0,22)]),(15,[(2,0,22)]),(24,[(2,2,3),(2,0,22)]),(30,[(2,2,3),(2,0,22)]),(5,[(2,2,3),(2,0,22)]),(0,[(2,2,3),(1,1,22)]),(2,[(1,1,22)]),(15,[(1,1,22)]),(24,[(2,2,3),(1,1,22)]),(30,[(2,2,3),(1,1,22)]),(5,[(2,2,3),(1,1,22)]),(0,[(2,2,3),(1,6,22)]),(0,[(2,2,3),(2,1,22)]),(2,[(2,1,22)]),(15,[(2,1,22)]),(24,[(2,2,3),(2,1,22)]),(30,[(2,2,3),(2,1,22)]),(5,[(2,2,3),(2,1,22)]),(0,[(2,2,3),(0,2,5)]),(24,[(2,2,3),(0,2,5)]),(0,[(2,2,3),(0,2,5),(1,3,27)]),(24,[(2,2,3),(0,2,5),(1,3,27)]),(5,[(2,2,3),(1,3,27)]),(0,[(2,2,3),(2,2,5)]),(24,[(2,2,3),(2,2,5)]),(38,[(2,2,3),(1,2,3)]),(0,[(2,2,3),(1,3,5)]),(24,[(2,2,3),(1,3,5)]),(38,[(2,2,3),(0,2,158)]),(0,[(2,2,3),(3,3,5)]),(24,[(2,2,3),(3,3,5)]),(0,[(2,2,3),(3,3,5),(2,2,39)]),(24,[(2,2,3),(3,3,5),(2,2,39)]),(5,[(2,2,3),(2,2,39)]),(0,[(2,2,3),(0,5,22)]),(2,[(0,5,22)]),(15,[(0,5,22)]),(24,[(2,2,3),(0,5,22)]),(0,[(2,2,3),(3,5,22)]),(2,[(3,5,22)]),(24,[(2,2,3),(3,5,22)]),(15,[(3,5,22)]),(24,[(3,2,3),(2,0,23)]),(30,[(3,2,3),(2,0,23)]),(5,[(3,2,3),(2,0,23)]),(2,[(0,0,145)]),(15,[(0,0,145)]),(0,[(3,2,3),(2,1,23)]),(24,[(3,2,3),(2,1,23)]),(30,[(3,2,3),(2,1,23)]),(5,[(3,2,3),(2,1,23)]),(30,[(1,2,4),(0,0,24)]),(5,[(1,2,4),(0,0,24)]),(3,[(0,1,159)]),(3,[(0,1,159),(1,3,160)]),(0,[(1,2,4),(0,1,159),(1,3,160)]),(0,[(1,2,4),(0,1,159)]),(3,[(1,1,159)]),(3,[(1,1,159),(3,3,161)]),(0,[(1,2,4),(1,1,159),(3,3,161)]),(0,[(1,2,4),(1,1,159)]),(0,[(1,2,4),(3,6,159)]),(3,[(1,3,159)]),(0,[(1,2,4),(1,3,159)]),(3,[(3,3,159)]),(0,[(1,2,4),(3,3,159)]),(0,[(1,2,4),(0,1,24)]),(24,[(0,1,24)]),(30,[(1,2,4),(0,1,24)]),(5,[(1,2,4),(0,1,24)]),(38,[(0,1,24)]),(30,[(1,2,4),(3,1,24)]),(5,[(1,2,4),(3,1,24)]),(2,[(2,0,169)]),(3,[(2,0,169)]),(24,[(3,1,24),(2,0,169)]),(38,[(3,1,24),(2,0,169)]),(24,[(1,3,5),(3,1,24)]),(38,[(3,1,24)]),(0,[(1,2,4),(1,3,5)]),(0,[(1,3,5),(1,2,4)]),(24,[(1,3,5),(0,0,24)]),(27,[]),(15,[(1,2,4),(0,2,5)]),(38,[(0,2,158)]),(38,[(0,2,158),(2,1,187)]),(30,[(1,2,4),(0,2,158)]),(0,[(1,2,4),(1,3,5),(0,24,38)]),(24,[(1,3,5),(0,24,38)]),(15,[(1,2,4),(0,24,38)]),(30,[(1,2,4),(0,24,38)]),(0,[(1,2,4),(3,3,24)]),(38,[(3,3,24)]),(2,[(2,0,25)]),(30,[(2,2,4),(2,0,25)]),(5,[(2,2,4),(2,0,25)]),(38,[(2,0,25)]),(0,[(2,2,4),(1,1,25)]),(2,[(1,1,25)]),(24,[(1,1,25)]),(30,[(2,2,4),(1,1,25)]),(5,[(2,2,4),(1,1,25)]),(0,[(2,2,4),(1,6,25)]),(24,[(0,0,1),(1,6,25),(0,0,182)]),(38,[(1,1,25)]),(24,[(1,3,5),(1,1,25)]),(2,[(1,3,5),(1,1,25)]),(0,[(2,2,4),(2,1,25)]),(2,[(2,1,25)]),(24,[(2,1,25)]),(30,[(2,2,4),(2,1,25)]),(5,[(2,2,4),(2,1,25)]),(38,[(2,1,25)]),(0,[(2,2,4),(2,2,5)]),(0,[(2,2,4),(1,3,5)]),(15,[(2,2,4),(0,2,5)]),(30,[(2,2,4),(0,2,158)]),(0,[(2,2,4),(1,3,25)]),(24,[(1,3,25)]),(38,[(1,3,25)]),(30,[(0,0,158)]),(5,[(1,3,27),(0,0,158)]),(38,[(0,0,158)]),(38,[(0,1,158)]),(5,[(1,3,27),(0,1,158)]),(30,[(0,1,158)]),(24,[(0,2,5),(1,3,27),(0,1,158)]),(7,[(1,4,185)]),(30,[(0,1,158),(1,4,185)]),(38,[(3,1,158)]),(30,[(3,1,158)]),(5,[(1,3,27),(3,1,158)]),(0,[(2,2,5),(1,3,4)]),(24,[(2,2,5),(0,0,35)]),(30,[(1,3,4),(0,0,35)]),(24,[(2,2,5),(3,1,35)]),(30,[(1,3,4),(3,1,35)]),(5,[(1,3,4),(3,1,35)]),(0,[(2,2,5),(2,3,4)]),(0,[(2,2,5),(2,3,4),(1,28,36)]),(2,[(2,3,4),(1,28,36)]),(24,[(2,2,5),(1,28,36)]),(30,[(2,3,4),(1,28,36)]),(15,[(0,0,35)]),(3,[(0,1,119),(2,2,120)]),(0,[(1,3,4),(0,6,65)]),(3,[(1,1,65)]),(3,[(2,1,65)]),(0,[(1,3,4),(2,1,65)]),(0,[(1,3,4),(3,6,65)]),(38,[(0,0,35)]),(3,[(0,2,65)]),(0,[(1,3,4),(0,2,65)]),(3,[(2,2,65)]),(0,[(1,3,4),(2,2,65)]),(0,[(1,3,4),(0,1,35)]),(15,[(0,1,35)]),(24,[(0,1,35)]),(30,[(1,3,4),(0,1,35)]),(5,[(1,3,4),(0,1,35)]),(38,[(0,1,35)]),(0,[(1,3,4),(3,1,35)]),(15,[(3,1,35)]),(38,[(3,1,35)]),(6,[(1,3,4),(3,1,35)]),(24,[(1,3,5),(3,1,35)]),(0,[(1,3,4),(0,2,35)]),(15,[(0,2,35)]),(24,[(0,2,35)]),(30,[(1,3,4),(0,2,35)]),(5,[(1,3,4),(0,2,35)]),(38,[(0,2,35)]),(0,[(1,3,4),(1,3,5)]),(0,[(1,3,5),(1,3,4)]),(24,[(1,3,5),(0,0,35)]),(30,[(2,3,4),(2,0,36)]),(5,[(2,3,4),(2,0,36)]),(38,[(2,0,36)]),(0,[(2,3,4),(1,1,36)]),(24,[(1,1,36)]),(30,[(2,3,4),(1,1,36)]),(5,[(2,3,4),(1,1,36)]),(0,[(2,3,4),(1,6,36)]),(24,[(0,0,1),(1,6,36),(0,0,85)]),(38,[(1,1,36)]),(0,[(2,3,4),(2,1,36)]),(24,[(2,1,36)]),(30,[(2,3,4),(2,1,36)]),(5,[(2,3,4),(2,1,36)]),(38,[(2,1,36)]),(0,[(2,3,4),(2,2,36)]),(24,[(2,2,36)]),(30,[(2,3,4),(2,2,36)]),(5,[(2,3,4),(2,2,36)]),(38,[(2,2,36)]),(6,[(1,1,187)]),(5,[(1,1,187)]),(30,[(0,2,158),(1,1,187)]),(6,[(2,1,187)]),(5,[(2,1,187)]),(30,[(0,2,158),(2,1,187)]),(0,[(3,3,5),(2,2,39),(1,4,139)]),(2,[(3,3,5),(1,4,139)]),(15,[(2,2,39),(1,4,139)]),(30,[(1,4,139)]),(5,[(2,2,39),(1,4,139)])]
-def v0Pools : BT (Option BoundPool) := buildPoolsBT 11 v0W v0R v0Slices v0Specs
+def v0SliceList : List (Option (Nat × Nat)) := [some (subcubeFast 0 1,8),some (subcubeFast 0 2,6),some (subcubeFast 0 4,7),some (subcubeFast 0 16,7),some (subcubeFast 0 32,8),some (subcubeFast 0 40,5),some (subcubeFast 2 0,6),some (subcubeFast 2 1,5),some (subcubeFast 4 32,5),some (subcubeFast 4 33,4),some (subcubeFast 8 0,7),some (subcubeFast 8 4,5),some (subcubeFast 16 0,8),some (subcubeFast 32 0,8)]
+def v0Slices : BT (Option (Nat × Nat)) := btOfList 4 v0SliceList
+def v0Specs : List PoolSpec := [0x0,0x9010,0x6,0x7,0x2,0x1,0x901a,0x901c,0x9014,0x901d,0xa,0x5,0xc,0x3,0xd,0x4,0x9c10,0x9,0x9c1a,0x9c1c,0x9c14,0x9c1d,0xd410,0x8,0xd412,0xd41c,0xd414,0xd41d,0xd810,0xd812,0xd81c,0xd814,0xd81d,0xe810,0xb,0xe81c,0xe814,0xe81d].map (unpack6pool 4 2)
+def v0Pools : BT (Option BoundPool) := buildPoolsBT 6 v0W v0R v0Slices v0Specs
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice40 : Slice v0R v0G (subcubeFast 48 2) 4 := slice_fast_direct (zDead := 0) (qRoots := v1R) (qGoal := v1G) (by decide +kernel) v1Bound
+lemma v0Slice13 : Slice v0R v0G (subcubeFast 32 0) 8 := slice_fast_direct (zDead := 0) (qRoots := v1R) (qGoal := v1G) (by decide +kernel) v1Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice39 : Slice v0R v0G (subcubeFast 48 1) 4 := slice_fast_direct (zDead := 0) (qRoots := v2R) (qGoal := v2G) (by decide +kernel) v2Bound
+lemma v0Slice12 : Slice v0R v0G (subcubeFast 16 0) 8 := slice_fast_direct (zDead := 0) (qRoots := v7R) (qGoal := v7G) (by decide +kernel) v7Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice38 : Slice v0R v0G (subcubeFast 48 0) 7 := slice_fast_direct (zDead := 0) (qRoots := v3R) (qGoal := v3G) (by decide +kernel) v3Bound
+lemma v0Slice11 : Slice v0R v0G (subcubeFast 8 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v8R) (qGoal := v8G) (by decide +kernel) v8Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice37 : Slice v0R v0G (subcubeFast 36 1) 4 := slice_fast_direct (zDead := 0) (qRoots := v6R) (qGoal := v6G) (by decide +kernel) v6Bound
+lemma v0Slice10 : Slice v0R v0G (subcubeFast 8 0) 7 := slice_fast_direct (zDead := 0) (qRoots := v10R) (qGoal := v10G) (by decide +kernel) v10Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice36 : Slice v0R v0G (subcubeFast 36 0) 5 := slice_fast_direct (zDead := 0) (qRoots := v7R) (qGoal := v7G) (by decide +kernel) v7Bound
+lemma v0Slice9 : Slice v0R v0G (subcubeFast 4 33) 4 := slice_fast_direct (zDead := 0) (qRoots := v15R) (qGoal := v15G) (by decide +kernel) v15Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice35 : Slice v0R v0G (subcubeFast 32 20) 4 := slice_fast_direct (zDead := 0) (qRoots := v5R) (qGoal := v5G) (by decide +kernel) v5Bound
+lemma v0Slice8 : Slice v0R v0G (subcubeFast 4 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v16R) (qGoal := v16G) (by decide +kernel) v16Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice34 : Slice v0R v0G (subcubeFast 32 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v8R) (qGoal := v8G) (by decide +kernel) v8Bound
+lemma v0Slice7 : Slice v0R v0G (subcubeFast 2 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v17R) (qGoal := v17G) (by decide +kernel) v17Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice33 : Slice v0R v0G (subcubeFast 32 8) 5 := slice_fast_direct (zDead := 0) (qRoots := v9R) (qGoal := v9G) (by decide +kernel) v9Bound
+lemma v0Slice6 : Slice v0R v0G (subcubeFast 2 0) 6 := slice_fast_direct (zDead := 0) (qRoots := v19R) (qGoal := v19G) (by decide +kernel) v19Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice32 : Slice v0R v0G (subcubeFast 32 2) 5 := slice_fast_direct (zDead := 0) (qRoots := v10R) (qGoal := v10G) (by decide +kernel) v10Bound
+lemma v0Slice5 : Slice v0R v0G (subcubeFast 0 40) 5 := slice_fast_direct (zDead := 0) (qRoots := v20R) (qGoal := v20G) (by decide +kernel) v20Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice31 : Slice v0R v0G (subcubeFast 32 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v11R) (qGoal := v11G) (by decide +kernel) v11Bound
+lemma v0Slice4 : Slice v0R v0G (subcubeFast 0 32) 8 := slice_fast_direct (zDead := 0) (qRoots := v21R) (qGoal := v21G) (by decide +kernel) v21Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice30 : Slice v0R v0G (subcubeFast 32 0) 8 := slice_fast_direct (zDead := 0) (qRoots := v12R) (qGoal := v12G) (by decide +kernel) v12Bound
+lemma v0Slice3 : Slice v0R v0G (subcubeFast 0 16) 7 := slice_fast_direct (zDead := 0) (qRoots := v23R) (qGoal := v23G) (by decide +kernel) v23Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice29 : Slice v0R v0G (subcubeFast 16 40) 4 := slice_fast_direct (zDead := 0) (qRoots := v4R) (qGoal := v4G) (by decide +kernel) v4Bound
+lemma v0Slice2 : Slice v0R v0G (subcubeFast 0 4) 7 := slice_fast_direct (zDead := 0) (qRoots := v27R) (qGoal := v27G) (by decide +kernel) v27Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice28 : Slice v0R v0G (subcubeFast 16 33) 4 := slice_fast_direct (zDead := 0) (qRoots := v2R) (qGoal := v2G) (by decide +kernel) v2Bound
+lemma v0Slice1 : Slice v0R v0G (subcubeFast 0 2) 6 := slice_fast_direct (zDead := 0) (qRoots := v29R) (qGoal := v29G) (by decide +kernel) v29Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice27 : Slice v0R v0G (subcubeFast 16 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v13R) (qGoal := v13G) (by decide +kernel) v13Bound
+lemma v0Slice0 : Slice v0R v0G (subcubeFast 0 1) 8 := slice_fast_direct (zDead := 0) (qRoots := v30R) (qGoal := v30G) (by decide +kernel) v30Bound
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Slice26 : Slice v0R v0G (subcubeFast 16 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v14R) (qGoal := v14G) (by decide +kernel) v14Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice25 : Slice v0R v0G (subcubeFast 16 2) 5 := slice_fast_direct (zDead := 0) (qRoots := v15R) (qGoal := v15G) (by decide +kernel) v15Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice24 : Slice v0R v0G (subcubeFast 16 0) 8 := slice_fast_direct (zDead := 0) (qRoots := v16R) (qGoal := v16G) (by decide +kernel) v16Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice23 : Slice v0R v0G (subcubeFast 8 48) 4 := slice_fast_direct (zDead := 0) (qRoots := v4R) (qGoal := v4G) (by decide +kernel) v4Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice22 : Slice v0R v0G (subcubeFast 8 33) 4 := slice_fast_direct (zDead := 0) (qRoots := v17R) (qGoal := v17G) (by decide +kernel) v17Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice21 : Slice v0R v0G (subcubeFast 8 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v18R) (qGoal := v18G) (by decide +kernel) v18Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice20 : Slice v0R v0G (subcubeFast 8 20) 4 := slice_fast_direct (zDead := 0) (qRoots := v19R) (qGoal := v19G) (by decide +kernel) v19Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice19 : Slice v0R v0G (subcubeFast 8 16) 5 := slice_fast_direct (zDead := 0) (qRoots := v20R) (qGoal := v20G) (by decide +kernel) v20Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice18 : Slice v0R v0G (subcubeFast 8 4) 5 := slice_fast_direct (zDead := 0) (qRoots := v21R) (qGoal := v21G) (by decide +kernel) v21Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice17 : Slice v0R v0G (subcubeFast 8 2) 4 := slice_fast_direct (zDead := 0) (qRoots := v22R) (qGoal := v22G) (by decide +kernel) v22Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice16 : Slice v0R v0G (subcubeFast 8 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v23R) (qGoal := v23G) (by decide +kernel) v23Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice15 : Slice v0R v0G (subcubeFast 8 0) 7 := slice_fast_direct (zDead := 0) (qRoots := v24R) (qGoal := v24G) (by decide +kernel) v24Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice14 : Slice v0R v0G (subcubeFast 4 33) 4 := slice_fast_direct (zDead := 0) (qRoots := v6R) (qGoal := v6G) (by decide +kernel) v6Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice13 : Slice v0R v0G (subcubeFast 4 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v7R) (qGoal := v7G) (by decide +kernel) v7Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice12 : Slice v0R v0G (subcubeFast 2 33) 4 := slice_fast_direct (zDead := 0) (qRoots := v25R) (qGoal := v25G) (by decide +kernel) v25Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice11 : Slice v0R v0G (subcubeFast 2 32) 5 := slice_fast_direct (zDead := 0) (qRoots := v26R) (qGoal := v26G) (by decide +kernel) v26Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice10 : Slice v0R v0G (subcubeFast 2 1) 5 := slice_fast_direct (zDead := 0) (qRoots := v27R) (qGoal := v27G) (by decide +kernel) v27Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice9 : Slice v0R v0G (subcubeFast 2 0) 6 := slice_fast_direct (zDead := 0) (qRoots := v28R) (qGoal := v28G) (by decide +kernel) v28Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice8 : Slice v0R v0G (subcubeFast 0 48) 5 := slice_fast_direct (zDead := 0) (qRoots := v29R) (qGoal := v29G) (by decide +kernel) v29Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice7 : Slice v0R v0G (subcubeFast 0 40) 5 := slice_fast_direct (zDead := 0) (qRoots := v9R) (qGoal := v9G) (by decide +kernel) v9Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice6 : Slice v0R v0G (subcubeFast 0 33) 7 := slice_fast_direct (zDead := 0) (qRoots := v30R) (qGoal := v30G) (by decide +kernel) v30Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice5 : Slice v0R v0G (subcubeFast 0 32) 8 := slice_fast_direct (zDead := 0) (qRoots := v31R) (qGoal := v31G) (by decide +kernel) v31Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice4 : Slice v0R v0G (subcubeFast 0 20) 5 := slice_fast_direct (zDead := 0) (qRoots := v32R) (qGoal := v32G) (by decide +kernel) v32Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice3 : Slice v0R v0G (subcubeFast 0 16) 7 := slice_fast_direct (zDead := 0) (qRoots := v33R) (qGoal := v33G) (by decide +kernel) v33Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice2 : Slice v0R v0G (subcubeFast 0 4) 7 := slice_fast_direct (zDead := 0) (qRoots := v34R) (qGoal := v34G) (by decide +kernel) v34Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice1 : Slice v0R v0G (subcubeFast 0 2) 6 := slice_fast_direct (zDead := 0) (qRoots := v35R) (qGoal := v35G) (by decide +kernel) v35Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Slice0 : Slice v0R v0G (subcubeFast 0 1) 8 := slice_fast_direct (zDead := 0) (qRoots := v36R) (qGoal := v36G) (by decide +kernel) v36Bound
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v0R v0G p.1 p.2) v0Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v0R v0G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v0Slice0) (forall_cons (fun _ h => by cases h; exact v0Slice1) (forall_cons (fun _ h => by cases h; exact v0Slice2) (forall_cons (fun _ h => by cases h; exact v0Slice3) (forall_cons (fun _ h => by cases h; exact v0Slice4) (forall_cons (fun _ h => by cases h; exact v0Slice5) (forall_cons (fun _ h => by cases h; exact v0Slice6) (forall_cons (fun _ h => by cases h; exact v0Slice7) (forall_cons (fun _ h => by cases h; exact v0Slice8) (forall_cons (fun _ h => by cases h; exact v0Slice9) (forall_cons (fun _ h => by cases h; exact v0Slice10) (forall_cons (fun _ h => by cases h; exact v0Slice11) (forall_cons (fun _ h => by cases h; exact v0Slice12) (forall_cons (fun _ h => by cases h; exact v0Slice13) (forall_cons (fun _ h => by cases h; exact v0Slice14) (forall_cons (fun _ h => by cases h; exact v0Slice15) (forall_cons (fun _ h => by cases h; exact v0Slice16) (forall_cons (fun _ h => by cases h; exact v0Slice17) (forall_cons (fun _ h => by cases h; exact v0Slice18) (forall_cons (fun _ h => by cases h; exact v0Slice19) (forall_cons (fun _ h => by cases h; exact v0Slice20) (forall_cons (fun _ h => by cases h; exact v0Slice21) (forall_cons (fun _ h => by cases h; exact v0Slice22) (forall_cons (fun _ h => by cases h; exact v0Slice23) (forall_cons (fun _ h => by cases h; exact v0Slice24) (forall_cons (fun _ h => by cases h; exact v0Slice25) (forall_cons (fun _ h => by cases h; exact v0Slice26) (forall_cons (fun _ h => by cases h; exact v0Slice27) (forall_cons (fun _ h => by cases h; exact v0Slice28) (forall_cons (fun _ h => by cases h; exact v0Slice29) (forall_cons (fun _ h => by cases h; exact v0Slice30) (forall_cons (fun _ h => by cases h; exact v0Slice31) (forall_cons (fun _ h => by cases h; exact v0Slice32) (forall_cons (fun _ h => by cases h; exact v0Slice33) (forall_cons (fun _ h => by cases h; exact v0Slice34) (forall_cons (fun _ h => by cases h; exact v0Slice35) (forall_cons (fun _ h => by cases h; exact v0Slice36) (forall_cons (fun _ h => by cases h; exact v0Slice37) (forall_cons (fun _ h => by cases h; exact v0Slice38) (forall_cons (fun _ h => by cases h; exact v0Slice39) (forall_cons (fun _ h => by cases h; exact v0Slice40) (fun _ h => (List.not_mem_nil h).elim))))))))))))))))))))))))))))))))))))))))))
+lemma v0SlicesOk : btAll (fun o => ∀ p, o = some p → Slice v0R v0G p.1 p.2) v0Slices := btAll_ofList (P := fun (o : Option (Nat × Nat)) => ∀ p, o = some p → Slice v0R v0G p.1 p.2) (forall_cons (fun _ h => by cases h; exact v0Slice0) (forall_cons (fun _ h => by cases h; exact v0Slice1) (forall_cons (fun _ h => by cases h; exact v0Slice2) (forall_cons (fun _ h => by cases h; exact v0Slice3) (forall_cons (fun _ h => by cases h; exact v0Slice4) (forall_cons (fun _ h => by cases h; exact v0Slice5) (forall_cons (fun _ h => by cases h; exact v0Slice6) (forall_cons (fun _ h => by cases h; exact v0Slice7) (forall_cons (fun _ h => by cases h; exact v0Slice8) (forall_cons (fun _ h => by cases h; exact v0Slice9) (forall_cons (fun _ h => by cases h; exact v0Slice10) (forall_cons (fun _ h => by cases h; exact v0Slice11) (forall_cons (fun _ h => by cases h; exact v0Slice12) (forall_cons (fun _ h => by cases h; exact v0Slice13) (fun _ h => (List.not_mem_nil h).elim)))))))))))))))
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0PoolsOk : btAll (fun o => ∀ c, o = some c → ValidPool v0R v0G c) v0Pools := buildPoolsBT_sound v0SlicesOk
 def v0Empty : BT (List (List Nat)) := BT.empty
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G (5 - 1) xs.toFinset) v0Empty := trivial
-def v0Block5_0 : List NodeSpec := [([2,3,4,5,6,74],[],[0]),([2,3,5,6,119,121],[102],[0]),([2,3,5,6,119,124],[],[0]),([0,1,2,3,4,190],[],[0]),([0,1,2,4,41,194],[],[0]),([2,3,4,6,184,185],[209],[0]),([0,1,2,3,191,202],[],[0]),([0,1,2,3,191,196],[],[0])]
+lemma v0EmptyOk : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G (7 - 1) xs.toFinset) v0Empty := trivial
+def v0Block7_0 : List NodeSpec := [([0,1,2,3,4,5,11],[0,2,4,5,10,12,13,14,15,22,23],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Test5_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_0 = true := by decide +kernel
-def v0Block5_1 : List NodeSpec := [([3,4,5,6,65,75],[10],[0]),([1,3,5,58,251,253],[],[0]),([1,2,4,58,88,158],[],[0]),([1,2,3,4,58,255],[],[0]),([0,2,4,13,158,203],[26],[0]),([1,2,4,60,158,201],[],[0]),([1,2,3,4,201,302],[],[0]),([1,2,3,5,312,314],[],[0])]
+lemma v0Test7_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 7 v0Block7_0 = true := by decide +kernel
+def v0Nodes7 : List NodeSpec := v0Block7_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Test5_1 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_1 = true := by decide +kernel
-def v0Block5_2 : List NodeSpec := [([1,2,3,5,206,312],[],[0]),([1,2,3,5,88,320],[],[0]),([1,2,3,5,88,322],[],[0]),([1,2,3,5,125,323],[],[0]),([1,2,3,5,131,328],[],[0]),([0,1,2,3,63,255],[680],[0]),([0,1,2,63,88,158],[715],[0]),([0,1,2,63,88,336],[731,732],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test5_2 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_2 = true := by decide +kernel
-def v0Block5_3 : List NodeSpec := [([0,1,3,27,251,253],[],[0]),([0,1,2,3,255,258],[],[0]),([0,1,3,4,5,362],[],[0]),([0,1,2,3,4,365],[64],[0]),([1,2,4,100,158,184],[],[0]),([0,1,2,4,158,371],[26],[0]),([0,1,2,4,184,373],[],[0]),([0,1,2,4,158,372],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test5_3 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_3 = true := by decide +kernel
-def v0Block5_4 : List NodeSpec := [([0,1,2,118,158,185],[213,1224],[0]),([0,1,2,118,158,186],[26,1225],[0]),([1,2,3,5,119,125],[],[0]),([0,1,2,5,119,122],[],[0]),([1,2,3,5,119,128],[],[0]),([0,2,3,4,5,378],[],[0]),([0,1,2,3,4,379],[],[0]),([0,2,4,5,161,177],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test5_4 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_4 = true := by decide +kernel
-def v0Block5_5 : List NodeSpec := [([0,2,3,4,5,380],[],[0]),([0,1,2,3,4,381],[],[0]),([0,3,4,5,72,75],[],[0]),([0,2,3,4,5,384],[],[0]),([1,3,5,63,65,75],[],[0]),([0,1,2,3,4,385],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test5_5 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Block5_5 = true := by decide +kernel
-def v0Nodes5 : List NodeSpec := v0Block5_0 ++ v0Block5_1 ++ v0Block5_2 ++ v0Block5_3 ++ v0Block5_4 ++ v0Block5_5
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check5 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 5 v0Nodes5 = true := by
-  unfold v0Nodes5 checkNodesBT
-  simp only [List.all_append, Bool.and_eq_true]
-  exact ⟨⟨⟨⟨⟨v0Test5_0,v0Test5_1⟩,v0Test5_2⟩,v0Test5_3⟩,v0Test5_4⟩,v0Test5_5⟩
-def v0Bucket5 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes5
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Bucket5Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 5 xs.toFinset) v0Bucket5 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0EmptyOk v0Check5
-def v0Block6_0 : List NodeSpec := [([2,3,4,5,6,8,65],[],[0]),([0,2,3,4,5,8,80],[],[0]),([2,3,4,5,6,11,65],[],[0]),([0,2,3,4,5,11,80],[],[0]),([0,2,3,4,5,40,96],[],[0]),([0,1,2,3,4,5,109],[63,64],[0]),([1,2,3,5,6,119],[17,24,62,101,102,103,104],[0]),([0,1,2,3,5,118,120],[26,41,99,107,108],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_0 = true := by decide +kernel
-def v0Block6_1 : List NodeSpec := [([0,1,2,3,5,118,127],[],[0]),([2,3,4,5,6,131,132],[7],[0]),([2,3,4,5,6,131,137],[],[0]),([1,3,4,5,6,31,131],[],[0]),([1,2,3,4,6,39,131],[115],[0]),([1,2,4,5,6,40,131],[],[0]),([1,2,4,5,6,41,131],[],[0]),([1,2,3,4,6,46,131],[117],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_1 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_1 = true := by decide +kernel
-def v0Block6_2 : List NodeSpec := [([0,2,3,4,5,6,143],[],[0]),([0,1,3,4,5,19,144],[15],[0]),([0,1,4,5,19,31,40],[1],[0]),([0,1,4,5,19,31,41],[],[0]),([0,1,2,3,4,39,48],[63,127],[0]),([0,1,2,4,19,41,46],[127],[0]),([0,1,2,3,4,46,48],[63,64],[0]),([0,1,2,3,4,5,48],[63,64],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_2 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_2 = true := by decide +kernel
-def v0Block6_3 : List NodeSpec := [([0,1,2,3,4,48,149],[64],[0]),([0,1,2,3,4,46,147],[63,64],[0]),([0,1,2,3,4,27,147],[21,30,63],[0]),([0,1,2,3,4,147,157],[64],[0]),([2,3,4,5,6,159,161],[160],[0]),([2,3,4,5,6,159,167],[],[0]),([1,3,4,5,6,31,159],[],[0]),([0,2,3,4,5,6,171],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_3 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_3 = true := by decide +kernel
-def v0Block6_4 : List NodeSpec := [([0,1,3,4,5,31,172],[],[0]),([0,1,3,4,5,24,173],[],[0]),([0,1,2,3,4,5,175],[63,64],[0]),([0,1,2,4,6,40,158],[205],[0]),([0,1,2,3,4,40,191],[17,30,63,206],[0]),([0,1,2,3,4,6,189],[39],[0]),([0,1,2,4,6,41,158],[30],[0]),([0,1,2,3,4,41,191],[30,207],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_4 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_4 = true := by decide +kernel
-def v0Block6_5 : List NodeSpec := [([0,1,2,3,4,6,198],[30],[0]),([1,2,3,4,6,158,184],[30],[0]),([0,2,3,4,6,158,185],[30,209],[0]),([0,2,3,4,6,158,186],[30,210],[0]),([0,1,2,3,4,158,188],[26,63,205,211,212,213],[0]),([0,1,2,3,4,190],[63,127,214,215],[0]),([0,1,2,3,4,6,190],[30],[0]),([0,1,2,3,4,158,190],[63,205],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_5 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_5 = true := by decide +kernel
-def v0Block6_6 : List NodeSpec := [([0,1,2,3,4,191,192],[17,30,206,219],[0]),([0,1,2,3,4,189,191],[11,30,206,218,219,221],[0]),([0,1,2,3,4,191,193],[30],[0]),([0,1,2,3,4,191,194],[30],[0]),([0,1,2,3,4,6,194],[30,63,207],[0]),([0,1,2,3,4,191],[30,64,218],[0]),([1,2,3,4,5,29,65],[30,62,231],[0]),([0,1,2,3,4,5,209],[41,61],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_6 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_6 = true := by decide +kernel
-def v0Block6_7 : List NodeSpec := [([0,1,2,3,4,30,140],[17,26,125,207,239],[0]),([1,2,3,4,5,31,65],[62,231],[0]),([0,1,2,3,4,5,213],[1,63,64],[0]),([0,1,2,4,5,41,107],[],[0]),([2,3,4,5,6,65,204],[252],[0]),([2,3,4,5,6,65,205],[],[0]),([1,2,4,5,6,40,65],[153,255,256,257],[0]),([1,2,4,5,6,41,65],[30,258],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_7 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_7 = true := by decide +kernel
-def v0Block6_8 : List NodeSpec := [([0,1,3,4,5,35,126],[],[0]),([0,1,2,3,4,5,80],[],[0]),([0,1,2,3,4,6,219],[26],[0]),([0,1,2,3,5,118,232],[],[0]),([0,2,3,4,7,158,185],[30],[0]),([0,1,2,3,4,158,234],[63,205,212,213],[0]),([0,1,2,3,4,5,236],[61],[0]),([1,3,4,5,8,58,65],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_8 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_8 = true := by decide +kernel
-def v0Block6_9 : List NodeSpec := [([0,3,4,5,8,58,208],[],[0]),([0,1,3,4,5,8,241],[],[0]),([0,1,3,4,5,133,246],[],[0]),([1,2,3,5,58,251],[62,150,363,365,366,367],[0]),([2,3,4,5,58,88,235],[],[0]),([2,3,4,5,58,88,203],[],[0]),([1,2,3,4,27,58,88],[21],[0]),([1,3,4,5,58,88,222],[241],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_9 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_9 = true := by decide +kernel
-def v0Block6_10 : List NodeSpec := [([1,3,4,5,58,88,223],[],[0]),([1,2,3,4,39,58,88],[30,115],[0]),([1,2,4,5,58,88,133],[],[0]),([1,2,4,5,58,88,238],[],[0]),([1,2,3,4,58,88,227],[384,385],[0]),([1,3,4,5,58,88,105],[67,241],[0]),([1,3,4,5,58,88,106],[21],[0]),([1,2,3,4,5,58,88],[21],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_10 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_10 = true := by decide +kernel
-def v0Block6_11 : List NodeSpec := [([0,2,4,5,13,133,235],[8,386],[0]),([0,2,3,4,13,27,203],[26],[0]),([0,2,3,4,13,39,203],[41],[0]),([0,2,3,4,5,13,265],[],[0]),([0,2,4,5,13,133,203],[1],[0]),([0,2,4,5,13,203,238],[],[0]),([0,1,2,4,13,58,158],[26,324],[0]),([0,1,2,3,4,27,263],[21],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_11 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_11 = true := by decide +kernel
-def v0Block6_12 : List NodeSpec := [([0,1,2,3,4,39,263],[],[0]),([0,1,2,3,4,5,263],[],[0]),([0,1,2,3,4,27,269],[30,63],[0]),([1,3,4,5,58,101,271],[],[0]),([0,2,3,4,5,40,235],[],[0]),([0,1,2,3,4,148,235],[26,30,128,429,430],[0]),([0,1,2,3,4,285],[12,63,384,417,436],[0]),([0,2,3,4,5,21,203],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_12 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_12 = true := by decide +kernel
-def v0Block6_13 : List NodeSpec := [([0,2,3,4,5,145,203],[],[0]),([0,1,3,4,23,27,203],[],[0]),([0,1,2,3,4,5,287],[],[0]),([0,2,3,4,5,169,203],[],[0]),([0,2,3,4,5,174,203],[],[0]),([0,1,2,3,4,5,288],[],[0]),([0,1,2,3,4,158,203],[30,205,442],[0]),([0,2,3,4,5,203,289],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_13 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_13 = true := by decide +kernel
-def v0Block6_14 : List NodeSpec := [([0,1,2,3,4,5,290],[],[0]),([1,2,3,4,5,65,203],[62],[0]),([0,1,2,3,4,5,291],[],[0]),([0,2,3,4,5,203,211],[],[0]),([0,2,3,4,5,203,247],[],[0]),([0,2,3,4,5,203,260],[],[0]),([0,1,2,4,5,138,238],[],[0]),([0,2,3,4,5,203,286],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_14 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_14 = true := by decide +kernel
-def v0Block6_15 : List NodeSpec := [([0,2,3,4,5,203,273],[],[0]),([1,3,4,5,58,65,67],[],[0]),([0,1,2,3,4,5,240],[],[0]),([0,1,2,3,4,5,292],[],[0]),([1,2,3,4,5,58,155],[21],[0]),([0,1,2,3,4,27,303],[],[0]),([0,1,2,4,60,158,185],[11,205,207,209,540,541],[0]),([0,1,2,4,60,158,186],[205,324],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_15 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_15 = true := by decide +kernel
-def v0Block6_16 : List NodeSpec := [([0,1,2,3,4,302,305],[17,205,508,541,543,544,545],[0]),([0,1,2,3,4,256,302],[132,541,543,544,545,546],[0]),([0,1,2,3,4,302,304],[],[0]),([0,1,2,3,4,257,302],[],[0]),([0,1,2,4,61,308],[205,419,581,582],[0]),([0,2,3,4,5,169,229],[62],[0]),([0,1,2,3,4,5,311],[61],[0]),([0,1,2,3,5,312,313],[506,612,615,620,622,623],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_16 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_16 = true := by decide +kernel
-def v0Block6_17 : List NodeSpec := [([0,1,2,3,5,76,312],[10,615,620,621,622,623],[0]),([0,1,2,3,5,312,315],[622,623],[0]),([0,1,2,3,5,77,312],[622,623],[0]),([1,2,3,5,62,87,142],[405,629,631],[0]),([1,2,3,5,62,87,91],[],[0]),([0,1,2,3,5,317,318],[405,631,644],[0]),([0,1,2,3,5,317,319],[],[0]),([1,2,3,5,62,88,221],[8,287,382,626,648,650],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_17 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_17 = true := by decide +kernel
-def v0Block6_18 : List NodeSpec := [([1,2,3,5,62,88,222],[241,287,382,625,626,650],[0]),([1,2,3,5,62,88,223],[287,650],[0]),([1,2,3,5,62,88,224],[287,650],[0]),([0,1,2,3,5,323,324],[99,615,617,663,665,666],[0]),([0,1,2,3,5,323,325],[93,96,615,663,664,665,666],[0]),([0,1,2,3,5,323,326],[],[0]),([0,1,2,3,5,323,327],[],[0]),([1,2,3,5,47,62,131],[17,116,150,611,626,668,669,670],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_18 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_18 = true := by decide +kernel
-def v0Block6_19 : List NodeSpec := [([1,2,3,5,62,131,132],[7,116,611,626,669,670],[0]),([1,2,3,5,62,131,137],[],[0]),([1,2,3,5,49,62,131],[],[0]),([0,1,2,3,27,63,88],[287,425,711],[0]),([0,1,2,13,63,158],[17,213,424,425,684,716,717,718],[0]),([0,1,2,3,5,13,333],[],[0]),([0,1,2,3,63,88,284],[62,287,424,425,723,724],[0]),([0,1,2,13,63,336],[91,93,96,405,424,425,729,733,734,735,736],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_19 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_19 = true := by decide +kernel
-def v0Block6_20 : List NodeSpec := [([0,1,2,3,5,63,110],[425,426],[0]),([0,1,2,3,63,158,185],[213,424,425,718,752],[0]),([0,1,2,3,63,158,186],[424,425,718],[0]),([0,1,2,3,343],[405,684,810,811,812,813,814,815],[0]),([0,1,2,3,4,5,78],[61],[0]),([1,2,3,4,5,64,83],[62],[0]),([0,1,3,4,5,344,345],[150,854],[0]),([0,1,3,4,5,344,346],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_20 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_20 = true := by decide +kernel
-def v0Block6_21 : List NodeSpec := [([0,1,2,3,4,158,348],[63,205],[0]),([0,1,2,3,4,5,74],[0,2,21,62,63,64],[0]),([0,2,3,4,5,8,81],[],[0]),([0,1,2,3,4,5,210],[41,61,63,64],[0]),([0,1,4,68,187],[26,30,127,384,688,865,888,889,890,891],[0]),([0,1,3,70,187],[26,127,384,564,568,737,887,893,894,895,896],[0]),([0,1,2,3,5,71,82],[],[0]),([0,1,2,3,5,306,316],[62,96,561],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_21 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_21 = true := by decide +kernel
-def v0Block6_22 : List NodeSpec := [([0,1,2,3,5,306,307],[96],[0]),([0,1,3,4,187,354],[30,64,127,211,384,893,977,978],[0]),([1,2,3,4,5,65,93],[62,231],[0]),([0,1,2,3,4,5,98],[1,63,64],[0]),([0,1,2,3,4,158,356],[63,205],[0]),([0,1,2,3,4,5,97],[0,21],[0]),([0,1,2,3,4,5,214],[],[0]),([0,1,2,3,4,27,310],[],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_22 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_22 = true := by decide +kernel
-def v0Block6_23 : List NodeSpec := [([0,1,2,4,5,357,358],[96,1033],[0]),([0,1,2,3,27,251],[150,217,1037,1038,1039,1040],[0]),([0,1,2,3,4,308,309],[1042,1044],[0]),([0,1,2,3,4,308,310],[],[0]),([0,1,2,3,4,27,309],[12,21,127],[0]),([0,1,2,3,5,251,252],[150],[0]),([0,1,2,3,5,251,253],[62,363],[0]),([1,2,3,4,5,88,159],[21,241],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_23 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_23 = true := by decide +kernel
-def v0Block6_24 : List NodeSpec := [([0,1,2,3,4,5,321],[1,41,61,62,63,64],[0]),([0,1,2,3,4,5,361],[63,64],[0]),([1,2,3,4,5,88,178],[62,241],[0]),([0,1,2,4,88,158],[26,30,93,205,213,324,650,715],[0]),([0,1,2,3,4,255],[11,30,64,649,1061,1062],[0]),([0,1,2,3,4,88,255],[63,649],[0]),([1,2,3,4,5,88,267],[0,382],[0]),([0,1,3,4,5,221,222],[150],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_24 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_24 = true := by decide +kernel
-def v0Block6_25 : List NodeSpec := [([0,1,2,3,5,88,268],[26,150,305,1063],[0]),([0,1,2,3,5,88,259],[10,305,1065],[0]),([0,1,3,4,5,223,224],[],[0]),([1,2,3,4,5,88,264],[0],[0]),([0,1,2,3,4,88,261],[26,30,64,143,649],[0]),([0,1,2,3,5,88,262],[26,1075,1076,1077],[0]),([0,1,3,4,5,106,223],[1079],[0]),([0,1,2,3,4,5,363],[0],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_25 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_25 = true := by decide +kernel
-def v0Block6_26 : List NodeSpec := [([0,1,2,3,4,5,360],[62],[0]),([0,1,4,105,158],[11,17,26,30,324,475,1093,1095,1096,1097,1098],[0]),([0,1,2,3,5,13,320],[1107],[0]),([0,1,2,3,4,88,187],[26,211,287,1117],[0]),([0,1,2,3,4,187,366],[64,211],[0]),([1,2,3,4,5,159,228],[21,62],[0]),([0,1,2,3,4,5,369],[63,64],[0]),([0,1,2,3,4,187,370],[64,211],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_26 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_26 = true := by decide +kernel
-def v0Block6_27 : List NodeSpec := [([0,1,2,4,100,158],[26,205,213,324,447,1139],[0]),([0,1,2,4,15,158,184],[205],[0]),([0,1,2,4,158,373],[26,30,63,205,213,324,405,1146,1147],[0]),([0,1,2,4,18,158,185],[11,205,782,1223],[0]),([0,1,2,4,18,158,186],[26,205,211,324],[0]),([0,1,2,118,158],[17,26,106,107,213,1223,1225,1227,1228],[0]),([0,1,2,3,5,119,120],[1237,1239,1240,1241,1242],[0]),([0,1,2,3,5,119,121],[62,101,1237,1238,1239,1240,1241],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_27 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_27 = true := by decide +kernel
-def v0Block6_28 : List NodeSpec := [([0,1,2,3,5,119,124],[62,101],[0]),([0,1,2,3,5,119,123],[],[0]),([1,2,3,4,5,131,150],[0,116],[0]),([0,2,3,4,5,47,132],[],[0]),([0,2,3,4,5,49,137],[],[0]),([1,2,3,4,5,110,131],[0],[0]),([0,1,2,3,4,28,110],[64,143],[0]),([0,1,2,3,4,38,110],[64],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_28 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_28 = true := by decide +kernel
-def v0Block6_29 : List NodeSpec := [([0,1,2,3,4,110,341],[63],[0]),([0,1,3,4,131,187],[30,114,127,128,211,447,893],[0]),([0,1,3,4,19,187,349],[127,211],[0]),([0,1,3,4,19,187,350],[30,127,211],[0]),([1,2,3,4,5,159,176],[0,62],[0]),([0,2,3,4,5,160,161],[],[0]),([0,1,2,4,5,159,177],[1,1323,1324],[0]),([0,1,2,4,5,159,164],[1327,1328],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_29 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_29 = true := by decide +kernel
-def v0Block6_30 : List NodeSpec := [([1,2,3,5,63,159,167],[],[0]),([0,2,3,4,5,166,167],[],[0]),([1,2,3,5,63,159,166],[],[0]),([1,2,3,4,5,159,170],[0],[0]),([0,1,2,3,4,38,170],[64],[0]),([0,1,3,4,159,187],[30,127,162,211,893,1351],[0]),([0,1,3,4,24,187,349],[127,211,893,1118],[0]),([0,1,3,4,24,187,350],[127,211,893,1118,1354],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_30 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_30 = true := by decide +kernel
-def v0Block6_31 : List NodeSpec := [([0,1,2,3,4,184,185],[30,207,209,1389],[0]),([0,1,2,3,4,158,200],[30,209],[0]),([0,1,2,3,4,158,201],[30,205,212,213],[0]),([0,1,2,3,158,185,199],[212,541,1396,1397],[0]),([0,1,2,3,4,158,197],[30,205],[0]),([0,1,2,3,4,186,187],[40,127,211],[0]),([0,1,2,3,4,158,350],[30,40,211],[0]),([0,1,2,3,4,28,81],[64,143],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_31 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_31 = true := by decide +kernel
-def v0Block6_32 : List NodeSpec := [([1,2,3,4,5,65,216],[0,62],[0]),([0,2,3,4,5,72,204],[],[0]),([0,1,3,4,5,65,126],[8,1413],[0]),([0,1,3,4,5,65,75],[2,10],[0]),([0,2,3,4,5,73,205],[],[0]),([1,2,3,5,63,65,73],[],[0]),([1,2,3,4,5,65,81],[0,30,231],[0]),([0,1,2,3,4,38,81],[64],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test6_32 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Block6_32 = true := by decide +kernel
-def v0Nodes6 : List NodeSpec := v0Block6_0 ++ v0Block6_1 ++ v0Block6_2 ++ v0Block6_3 ++ v0Block6_4 ++ v0Block6_5 ++ v0Block6_6 ++ v0Block6_7 ++ v0Block6_8 ++ v0Block6_9 ++ v0Block6_10 ++ v0Block6_11 ++ v0Block6_12 ++ v0Block6_13 ++ v0Block6_14 ++ v0Block6_15 ++ v0Block6_16 ++ v0Block6_17 ++ v0Block6_18 ++ v0Block6_19 ++ v0Block6_20 ++ v0Block6_21 ++ v0Block6_22 ++ v0Block6_23 ++ v0Block6_24 ++ v0Block6_25 ++ v0Block6_26 ++ v0Block6_27 ++ v0Block6_28 ++ v0Block6_29 ++ v0Block6_30 ++ v0Block6_31 ++ v0Block6_32
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check6 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket5 6 v0Nodes6 = true := by
-  unfold v0Nodes6 checkNodesBT
-  simp only [List.all_append, Bool.and_eq_true]
-  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨v0Test6_0,v0Test6_1⟩,v0Test6_2⟩,v0Test6_3⟩,v0Test6_4⟩,v0Test6_5⟩,v0Test6_6⟩,v0Test6_7⟩,v0Test6_8⟩,v0Test6_9⟩,v0Test6_10⟩,v0Test6_11⟩,v0Test6_12⟩,v0Test6_13⟩,v0Test6_14⟩,v0Test6_15⟩,v0Test6_16⟩,v0Test6_17⟩,v0Test6_18⟩,v0Test6_19⟩,v0Test6_20⟩,v0Test6_21⟩,v0Test6_22⟩,v0Test6_23⟩,v0Test6_24⟩,v0Test6_25⟩,v0Test6_26⟩,v0Test6_27⟩,v0Test6_28⟩,v0Test6_29⟩,v0Test6_30⟩,v0Test6_31⟩,v0Test6_32⟩
-def v0Bucket6 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes6
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Bucket6Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 6 xs.toFinset) v0Bucket6 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0Bucket5Ok v0Check6
-def v0Block7_0 : List NodeSpec := [([1,2,3,4,5,6,7,19],[1,2,4,5,7,8],[0]),([1,2,3,4,5,6,7,22],[4,5,9],[0]),([0,2,3,4,5,6,8,35],[1,13,14,15,22],[0]),([0,2,3,4,5,6,8,36],[18,19,23],[0]),([0,1,2,3,4,5,9,40],[1,21,29,30,31,32,33,34,35],[0]),([0,1,2,3,4,5,6,89],[1,28,30,36,37,38,39,40,41],[0]),([0,2,3,4,5,6,11,35],[1,46],[0]),([0,2,3,4,5,6,11,36],[48,49],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_0 = true := by decide +kernel
-def v0Block7_1 : List NodeSpec := [([0,2,3,4,5,6,11,40],[1,48,49],[0]),([0,2,3,4,5,6,11,41],[48,49],[0]),([0,2,3,4,5,6,11,45],[51],[0]),([0,2,3,4,5,6,96],[0,1,2,15,17,24,52,53],[0]),([0,1,2,3,4,5,11,40],[1,2,29,30,35,41,46,55,56],[0]),([0,1,2,3,4,5,6,94],[0,1,6,15,30,40,41,54,57,58],[0]),([0,1,2,3,4,5,96],[0,1,2,11,21,30,41,52,53,61,62,63,64],[0]),([0,1,2,3,4,5,13,31],[2,15,21,26,35,68,69],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_1 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_1 = true := by decide +kernel
-def v0Block7_2 : List NodeSpec := [([0,1,2,3,4,5,15,31],[15,21,26,41,76,77,78,79],[0]),([0,1,2,3,4,5,111],[0,1,2,11,21,26,29,41,61,62,63,64,82,83],[0]),([0,1,2,3,4,5,16,31],[15,21,26,61,62,76,77,88,89,90,91],[0]),([0,1,2,3,4,5,6,113],[1,30,38,39,41,92,94,95,96],[0]),([0,1,2,3,5,6,118],[6,14,17,24,26,29,35,41,45,62,101,103,105,106,107,108],[0]),([0,1,2,3,4,5,129],[0,1,2,6,14,17,21,24,29,30,41,61,62,63,64,111,112,113],[0]),([0,1,2,3,4,5,6,129],[6,24,38,39,41,111,113],[0]),([1,2,3,4,5,6,131],[2,7,15,21,30,114,116],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_2 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_2 = true := by decide +kernel
-def v0Block7_3 : List NodeSpec := [([0,1,2,3,4,5,6,131],[1,2,7,21],[0]),([0,2,3,4,5,6,21],[0,2,11,15,21,30,118,119,120],[0]),([0,1,3,4,5,19,31],[1,15,17,26,41,88,121,122,123],[0]),([0,1,3,4,5,6,19,31],[1,15,21,122,123],[0]),([0,1,2,3,4,6,19,39],[11,30,38,39,41,115,123,124,125,126,128,129],[0]),([0,1,2,4,5,6,19,40],[1,41,130,131,132],[0]),([0,1,2,4,5,6,19,41],[1,30,133,134],[0]),([0,1,2,3,4,6,19,46],[1,11,38,117,123,127,132,137,138],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_3 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_3 = true := by decide +kernel
-def v0Block7_4 : List NodeSpec := [([0,1,2,3,4,5,19,47],[15,21,26,30,41,129,135,136,137],[0]),([0,1,2,3,4,5,48],[0,1,2,15,21,30,41,61,62,63,64,139,140],[0]),([0,1,2,3,4,5,6,48],[0,2,15,21,38,39,140],[0]),([0,1,2,3,4,5,19,48],[1,15,21,26,30,41,129,137],[0]),([0,1,3,4,5,6,22,30],[1,26,142,143],[0]),([0,1,2,3,4,5,6,57],[24,30,38,39,148],[0]),([0,2,3,4,5,6,145],[0,2,11,15,21,29,35,41,126,150],[0]),([0,1,2,4,5,23,40],[1,26,30,35,130,152,153,154],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_4 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_4 = true := by decide +kernel
-def v0Block7_5 : List NodeSpec := [([0,1,2,4,5,6,23,40],[1,41,130,132,154],[0]),([0,1,2,3,4,6,23,46],[1,11,38,117,127,132,158,159],[0]),([0,1,2,3,4,5,147],[0,1,2,21,35,41,61,62,63,64,126],[0]),([0,1,2,3,4,5,6,147],[0,15,21,38,39,126],[0]),([1,2,3,4,5,6,159],[2,15,21,45,62,160,161,162,163,164,165],[0]),([0,1,2,3,4,5,6,159],[0,1,2,21,160],[0]),([0,2,3,4,5,6,169],[0,2,15,21,45,62,166,167,168,169,170],[0]),([0,1,3,4,5,24,31],[1,15,17,26,61,88,171,172,173,174,175],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_5 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_5 = true := by decide +kernel
-def v0Block7_6 : List NodeSpec := [([0,1,3,4,5,6,24,31],[1,15,21,88,172,173,174],[0]),([0,1,2,3,4,5,6,172],[1,21,30,38,39,40,62,176,177,178,179],[0]),([0,1,2,3,4,5,24,160],[26,61,62,93,176,181,182,183],[0]),([0,1,2,3,4,5,175],[0,1,2,15,21,30,41,45,61,62,63,64,184,185,186,187],[0]),([0,1,2,3,4,5,6,175],[0,2,15,21,38,39,186,187],[0]),([0,1,2,3,4,5,24,175],[1,15,26,61,62,181,182],[0]),([0,1,3,4,5,6,25,30],[1,26,190,191,192],[0]),([0,1,2,3,4,5,6,181],[1,26,30,96,193,194,195,196],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_6 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_6 = true := by decide +kernel
-def v0Block7_7 : List NodeSpec := [([0,1,2,3,4,5,6,182],[62,200,201],[0]),([0,1,2,3,4,6,27,40],[15,17,31,38,203,205],[0]),([0,1,2,3,4,6,27,41],[30,38,203,205,208],[0]),([0,1,2,3,4,6,158],[11,17,26,30,38,39,85,205,209,211,212,213],[0]),([0,1,2,3,4,191],[11,17,30,38,64,85,203,206,218,219,220,221],[0]),([0,1,2,3,4,6,191],[11,17,38,39,63,85,203,206,218,219],[0]),([0,1,2,3,4,27,191],[21,30,38,63,64,202,203,205,207,216,217,218,219,221,222],[0]),([0,1,2,3,4,27,195],[21,30,38,64,203,205,207,216,217,223,224,225],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_7 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_7 = true := by decide +kernel
-def v0Block7_8 : List NodeSpec := [([0,1,2,3,4,5,29,35],[1,30,41,61,62,226,232,233],[0]),([0,1,2,3,4,5,29,36],[1,30,41,61,62,93,228,229,234,235],[0]),([0,1,2,4,5,146],[1,8,26,30,236],[0]),([0,1,2,3,4,6,30,39],[11,26,38,115,124,125,126,240],[0]),([0,1,2,3,4,5,30,40],[1,17,21,29,30,31,32,35,130,240,241,242],[0]),([0,1,2,3,4,5,6,152],[1,30,38,39,40,41,132,243],[0]),([0,1,2,3,4,5,31,35],[15,26,61,62,88,232,233,245],[0]),([0,1,2,3,4,5,31,36],[15,26,62,76,77,93,234,235],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_8 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_8 = true := by decide +kernel
-def v0Block7_9 : List NodeSpec := [([0,1,2,3,4,5,31,40],[15,21,26,29,30,31,32,35,41,76,77],[0]),([0,1,2,3,4,5,31,41],[15,21,26,30,41,76,77,208,247],[0]),([0,1,2,3,4,5,6,107],[0,1,6,15,21,30,38,39,41,132,248],[0]),([0,1,2,3,4,5,31,45],[10,15,21,26,44,61,62,88,249,250],[0]),([1,2,3,4,5,6,65],[2,22,30,45,62,231,251,253,254],[0]),([0,1,2,3,4,5,6,65],[0,1,2,22,62],[0]),([0,1,2,4,5,6,35,40],[1,41,44,153,260,261,262],[0]),([0,1,2,4,5,6,35,41],[1,30,263,264,265,266],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_9 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_9 = true := by decide +kernel
-def v0Block7_10 : List NodeSpec := [([0,1,2,3,4,5,35,72],[41,61,62,232,233,259],[0]),([0,1,2,3,4,5,80],[0,2,21,26,41,45,61,62,63,64,267,268,269,270],[0]),([0,1,2,3,4,5,6,80],[0,2,62,269,270],[0]),([0,1,2,3,4,5,35,80],[1,41,61,62],[0]),([0,1,2,4,5,6,36,40],[1,41,153,262,273],[0]),([0,1,2,3,4,5,6,85],[38,39,62,274,275],[0]),([0,1,2,3,4,6,139],[11,14,17,26,30,38,39,85,115,126,143,277,278,279,280],[0]),([0,1,2,3,4,6,39,40],[29,31,38,39,41,125,126],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_10 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_10 = true := by decide +kernel
-def v0Block7_11 : List NodeSpec := [([0,1,2,3,4,140],[11,26,38,64,85,125,128,239,283,284,285,286],[0]),([0,1,2,3,4,6,140],[17,24,38,39,63,85,125,126,239,283,284,285],[0]),([0,1,2,3,4,5,88],[0,1,2,21,26,41,61,62,63,64,241],[0]),([0,1,2,3,4,5,40,45],[29,30,35,44,61,62,153,249,250],[0]),([0,1,2,3,4,6,40,90],[39,126,127,288,289],[0]),([0,1,2,3,4,41,46],[1,8,12,39,63,117,123,127,138,159,208,266,291,292,293,294,295],[0]),([0,1,2,3,4,5,6,102],[1,30,41,61,96,303,304],[0]),([0,2,3,4,5,7,8,35],[2,8,306,307],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_11 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_11 = true := by decide +kernel
-def v0Block7_12 : List NodeSpec := [([0,2,3,4,5,7,8,36],[309,310],[0]),([1,2,3,4,5,7,115],[1,17,26,35,41,97,98,306,317],[0]),([0,1,2,3,5,7,118],[6,17,26,35,41,62,101,103,105,106,107,108,306,317,318],[0]),([0,1,2,3,4,5,7,131],[1,2,7,21],[0]),([0,1,2,3,4,7,19,39],[115,126,315,316,319,320],[0]),([0,1,2,3,4,5,19,49],[8,307],[0]),([0,1,2,3,4,5,19,50],[2,135,136,307],[0]),([0,1,2,3,4,5,7,159],[0,1,2,21,160],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_12 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_12 = true := by decide +kernel
-def v0Block7_13 : List NodeSpec := [([0,1,2,3,4,5,7,172],[2,8,30,62,176,177,315,316],[0]),([0,1,2,3,4,5,24,233],[2,61,62,307],[0]),([0,1,2,3,4,5,7,181],[2,8,30],[0]),([0,1,2,3,4,7,158],[11,17,26,30,205,209,211,212,213,315,316,321,324],[0]),([0,1,2,3,4,5,33,35],[8,26,61,62,307],[0]),([0,1,2,3,4,5,33,36],[8,61,62,93,332,333],[0]),([0,1,2,3,4,5,7,65],[0,1,2,22,62],[0]),([0,1,2,3,4,5,35,230],[2,61,62],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_13 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_13 = true := by decide +kernel
-def v0Block7_14 : List NodeSpec := [([0,1,2,3,4,7,139],[11,17,26,30,115,126,277,278,279,280,306,315,316,321],[0]),([0,1,3,4,5,8,35,58],[13,22,26,346],[0]),([0,1,3,4,5,8,36,58],[23,348,349],[0]),([0,1,3,4,10,39,58],[40,115,123,124,319,320,352,353,355],[0]),([0,1,3,4,5,10,58,133],[],[0]),([0,1,3,4,5,58,246],[0,21,26,123,150,346,356,357],[0]),([0,1,2,3,5,58,250],[1,8,41,62,150,346,360,363,364,366,368,369,370,371,372],[0]),([0,1,2,3,4,5,254],[0,1,2,8,21,30,40,41,61,62,63,64,346,360,379,380,381],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_14 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_14 = true := by decide +kernel
-def v0Block7_15 : List NodeSpec := [([0,1,2,3,4,5,58,254],[41,379,380],[0]),([1,2,3,4,5,58,88],[2,8,21,30,241,287,382,383],[0]),([0,1,2,3,4,5,58,88],[2,21,26,241,375,376],[0]),([1,2,3,4,5,13,58,88],[0,2,8,30,67],[0]),([0,1,2,3,4,5,44,58],[2,21,26,341],[0]),([0,2,3,4,5,13,58,235],[1,2,6,26,360],[0]),([0,2,3,4,5,13,203],[1,8,26,41,127],[0]),([0,2,3,4,5,13,58,203],[2,26],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_15 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_15 = true := by decide +kernel
-def v0Block7_16 : List NodeSpec := [([0,1,2,3,4,13,27,58],[21,26,30,202,205,222],[0]),([0,1,3,4,5,13,58,105],[2,21,30,65,387],[0]),([0,1,3,4,5,13,58,106],[2,26,30,388],[0]),([0,1,2,3,4,13,39,58],[26,30,41,115,124,320,360],[0]),([0,1,2,4,5,13,58,133],[8,26,30,41],[0]),([0,1,2,4,5,13,58,238],[6,26,30],[0]),([0,1,2,3,4,5,13,221],[1,41,68,69,70,71],[0]),([0,1,2,3,4,5,58,135],[0,21,362,368,375,376],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_16 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_16 = true := by decide +kernel
-def v0Block7_17 : List NodeSpec := [([0,1,2,3,4,5,263],[0,1,21,41,61,62,63,64,389,390],[0]),([0,1,2,3,4,5,13,263],[1,26,41],[0]),([0,1,2,3,4,5,58,263],[0,2,21],[0]),([0,2,3,4,5,14,235],[2,8,11,26,41,384],[0]),([0,2,3,4,5,14,58,235],[1,8,26],[0]),([0,1,2,3,4,14,27,58],[11,21,26,203],[0]),([0,1,2,3,4,14,39,58],[6,11,26,125],[0]),([0,1,2,3,4,5,13,58],[0,2,21,26,65],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_17 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_17 = true := by decide +kernel
-def v0Block7_18 : List NodeSpec := [([0,1,2,3,4,5,269],[0,2,6,8,21,41,61,62,63,64,346,398,399],[0]),([0,1,2,3,4,5,58,269],[1,375,376],[0]),([0,1,2,4,5,15,133],[1,26,30,35,40,386,400,401],[0]),([0,1,2,4,5,15,58,133],[26,41,386],[0]),([0,1,2,3,4,5,266],[0,1,2,21,30,35,40,41,61,62,63,64],[0]),([0,1,2,3,4,5,58,266],[0,21,41],[0]),([1,2,3,4,5,58,101],[2,8,21,62,96,150,301,302,368,402,403],[0]),([0,1,2,3,4,5,58,101],[0,21,26,62,150,301],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_18 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_18 = true := by decide +kernel
-def v0Block7_19 : List NodeSpec := [([0,1,2,3,4,5,272],[0,1,21,30,41,61,62,63,64,368,406,407,408,409],[0]),([0,1,2,3,4,5,58,272],[0,21,62],[0]),([0,1,2,3,4,5,58,277],[62],[0]),([0,2,3,4,5,6,235],[0,2,8,11,416,417],[0]),([0,1,2,3,4,5,61,235],[0,2,8,21,30,35,41,417,418,419],[0]),([0,1,2,3,5,63,235],[0,8,10,91,416,417,420,421,422,423,424,425,426],[0]),([0,1,2,3,4,5,19,235],[2,7,8,11,21,26,30,41,129,137,417],[0]),([0,1,2,3,4,28,235],[11,21,26,30,64,143,384,417,427,428,431,432,433],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_19 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_19 = true := by decide +kernel
-def v0Block7_20 : List NodeSpec := [([0,1,2,3,4,38,235],[11,26,30,41,64,384,417,434,435,436,437,438],[0]),([0,1,2,3,4,5,133,235],[1,2,7,8,26,30,41,114,132,386],[0]),([0,1,2,3,4,5,58,136],[1,6,8,30,41,375,376],[0]),([0,1,2,3,4,5,165,235],[2,8,61,62,160,162,439,440],[0]),([0,1,2,3,4,5,19,203],[1,21,35,123,442],[0]),([0,1,2,3,4,5,23,203],[1,21,123,442],[0]),([0,1,2,3,4,5,24,203],[1,21,61,62,91,123,442],[0]),([0,1,2,3,4,5,26,203],[1,61,62,123,442],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_20 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_20 = true := by decide +kernel
-def v0Block7_21 : List NodeSpec := [([0,1,2,3,4,27,203],[21,26,30,202,203,205,216,217,224,442],[0]),([0,1,2,3,4,5,34,203],[1,61,123,442],[0]),([0,1,2,3,4,5,35,203],[1,61,62,441],[0]),([0,1,2,3,4,5,36,203],[1,62,93,123,442],[0]),([0,1,2,3,4,5,37,203],[1,61,62,96],[0]),([0,1,2,3,4,39,203],[26,30,41,63,115,124,125,128,281,282,319,442],[0]),([0,1,2,3,4,5,133,203],[1,2,30,35,41,386],[0]),([0,1,2,3,4,5,203,238],[1,41,123,442],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_21 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_21 = true := by decide +kernel
-def v0Block7_22 : List NodeSpec := [([0,1,2,3,4,5,58,138],[0,2,21,26,30,40,41],[0]),([0,1,2,3,4,5,165,203],[1,61,62,199,439],[0]),([0,1,2,3,4,5,203,239],[1,61,62,150,368],[0]),([0,1,2,3,4,58,158],[11,26,30,40,205,209,211,212,213,375,376,404,444,445,446,447],[0]),([1,2,3,4,5,58,65],[21,22,30,62,150,231,254,368,448,449,450],[0]),([0,1,2,3,4,5,58,65],[0,21,22,26,62,150],[0]),([0,1,2,3,4,5,58,208],[2,21,26,62,451],[0]),([0,1,2,3,4,5,241],[0,1,2,21,41,61,62,63,64,150,368,452,453,454,455],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_22 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_22 = true := by decide +kernel
-def v0Block7_23 : List NodeSpec := [([0,1,2,3,4,5,58,241],[0,21,62],[0]),([0,1,2,3,4,5,58,211],[2,21,26],[0]),([0,1,2,3,4,5,58,242],[62],[0]),([0,1,2,3,4,5,58,247],[1,2,8,21,35,41],[0]),([0,1,2,3,4,5,58,260],[0,1,2,8,21],[0]),([0,1,2,3,4,5,58,286],[1,2,8,61,199,362],[0]),([0,1,2,3,4,5,59,88],[2,21,26,241,472,473],[0]),([0,1,2,3,4,5,44,59],[2,21,26,341],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_23 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_23 = true := by decide +kernel
-def v0Block7_24 : List NodeSpec := [([0,1,3,4,5,13,59,105],[2,21,67,475],[0]),([0,1,2,3,4,5,13,296],[21,70,71],[0]),([0,1,2,3,4,297],[40,63,64,115,128,473,489,490,491,492,493],[0]),([0,1,2,3,4,5,300],[0,1,2,8,21,30,40,41,61,62,63,64,499,501,502,512,513,514,515],[0]),([0,1,2,4,5,60,94],[0,2,8,26,30,40,41,54,501,509,517,518],[0]),([0,1,2,3,4,5,301],[0,1,2,21,30,40,41,54,61,62,63,64,502,519,520,521],[0]),([0,1,2,4,14,27,60],[40,132,202,205,222,224,502,523,524,525],[0]),([0,1,2,3,4,27,298],[21,26,40,63,202,203,205,216,217,224,528,529,530,531,532],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_24 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_24 = true := by decide +kernel
-def v0Block7_25 : List NodeSpec := [([0,1,2,4,60,158],[11,26,30,40,205,207,209,213,445,509,538,539,540,542],[0]),([0,1,2,3,4,302],[40,63,64,205,508,538,543,544,545,546,547],[0]),([0,1,2,3,4,27,302],[21,30,63,64,202,203,205,207,216,217,222,508,543,545,546],[0]),([1,2,3,4,5,61,64],[1,8,13,17,20,24,26,41,553,554,555,556],[0]),([0,1,2,3,5,61,70],[1,8,17,26,62,96,553,554,560,561,562,563,564,565,566,567,568],[0]),([0,1,2,3,4,5,61,87],[21,25,30,41],[0]),([0,1,2,4,12,27,61],[30,40,132,202,205,222,447,554,578,579,580],[0]),([0,1,2,3,4,5,61,101],[0,30,41,62,301],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_25 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_25 = true := by decide +kernel
-def v0Block7_26 : List NodeSpec := [([0,1,2,3,4,5,24,229],[1,21,30,35,61,62,132,592],[0]),([0,1,2,3,4,5,25,229],[1,61,62,199],[0]),([0,1,2,3,4,27,229],[21,26,30,63,132,202,203,205,216,217,224,592],[0]),([0,1,2,3,4,5,61,159],[0,21,30,41,160],[0]),([0,1,2,3,4,5,61,169],[2,30,35,40,41,62,168,599],[0]),([0,1,2,3,4,5,61,179],[2,30,35,41,602],[0]),([0,1,2,4,61,158],[11,17,26,30,63,205,209,213,418,419,445,586,605,606,607],[0]),([0,1,2,3,5,312],[8,62,506,612,615,616,620,621,622,623,624],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_26 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_26 = true := by decide +kernel
-def v0Block7_27 : List NodeSpec := [([0,1,2,3,5,62,312],[0,61,62,506,611,612,615,617,618,619,620,623,625,626],[0]),([1,2,3,5,62,87],[8,25,27,62,611,625,627,628,629,630,631],[0]),([0,1,2,3,5,62,87],[0,25,61,62,611,617,618,619,625,626],[0]),([0,1,2,3,5,317],[8,62,373,612,617,631,643,644,645,646,647],[0]),([0,1,2,3,5,62,317],[0,61,62,373,611,612,615,617,618,619,644,646],[0]),([1,2,3,5,62,88],[8,10,62,93,241,287,382,625,626,648,649],[0]),([0,1,2,3,5,62,88],[0,61,62,241,611,612,615,617,618,619,625,626],[0]),([0,1,2,3,5,323],[62,99,615,617,662,663,664,665,666,667],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_27 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_27 = true := by decide +kernel
-def v0Block7_28 : List NodeSpec := [([0,1,2,3,5,62,323],[0,61,62,99,611,612,615,617,618,619,625,626,663,666],[0]),([1,2,3,5,62,131],[7,62,114,116,611,626,668,669,670,671],[0]),([0,1,2,3,5,62,131],[0,7,61,62,611,612,618,619,625,626],[0]),([0,1,2,3,5,63,68],[0,8,62,405,420,421,423,424,425,426,681,684,685,686,687,688,689],[0]),([0,1,2,3,5,329],[8,17,24,61,91,405,507,681,684,690,691,692,693,694],[0]),([0,1,2,3,5,63,87],[0,25,61,420,421,423,424,425,426],[0]),([0,1,2,3,5,63,94],[0,8,17,62,405,420,421,423,424,425,426,517,518,681,684,687,701],[0]),([0,1,2,3,5,330],[8,61,96,374,405,423,681,704,705,706,707,708],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_28 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_28 = true := by decide +kernel
-def v0Block7_29 : List NodeSpec := [([0,1,2,3,5,63,88],[0,61,62,241,420,421,423,424,425,426,681,684],[0]),([0,1,2,3,5,44,63],[8,61,62,341,420,421,424,425,426,684],[0]),([0,1,2,3,13,27,63],[17,202,217,224,405,420,422,424,425,684,709,710,712,713,714],[0]),([0,1,2,3,5,13,63,105],[71,420,421,422],[0]),([0,1,2,3,13,39,63],[35,96,124,282,405,423,424,425,426,709,710,719,720,721,722],[0]),([0,1,2,3,13,63,284],[62,71,91,96,405,422,424,425,649,709,710,721,725,726,727,728,729,730,737],[0]),([0,1,2,3,5,13,63,332],[62,71,421,422,738],[0]),([0,1,2,3,14,27,63],[202,217,224,405,420,422,424,425,525,684,687,714,739,740,741],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_29 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_29 = true := by decide +kernel
-def v0Block7_30 : List NodeSpec := [([0,1,2,3,14,39,63],[96,124,282,319,405,423,424,425,426,721,722,739,740,742,743],[0]),([0,1,2,3,5,13,63],[0,8,62,65,96,420,421,423,425,426,684],[0]),([0,1,2,3,14,63,284],[62,96,395,405,424,425,721,725,728,729,730,737,739,740,744,745],[0]),([0,1,2,3,5,63,339],[0,8,62,91,405,420,421,423,424,425,426,681,684,687,754,755,756,757],[0]),([0,1,2,3,5,63,338],[0,8,62,71,96,384,420,421,423,424,425,426,681,684,687,763,764],[0]),([0,1,2,3,5,63,116],[0,35,62,96,420,421,422,423,425,426,684,767,768,769],[0]),([0,1,2,3,5,340],[17,61,96,100,423,684,770,771,772,773,774],[0]),([0,1,2,3,5,63,131],[0,7,61,420,421,424,425,426,681],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_30 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_30 = true := by decide +kernel
-def v0Block7_31 : List NodeSpec := [([0,1,2,3,5,21,63],[0,62,118,119,120,150,420,421,422,423,424,425,426],[0]),([0,1,2,3,5,63,145],[0,35,62,150,420,421,423,425,426],[0]),([0,1,2,3,63,158],[17,209,212,213,405,424,425,426,445,718,781,782,783],[0]),([0,1,2,3,63,331],[91,150,217,305,405,425,426,541,784,785,786,787],[0]),([0,1,2,3,5,63,342],[0,62,91,150,405,420,421,422,423,424,425,426,792,793,794,795],[0]),([0,1,2,3,280,284],[12,150,405,426,724,730,790,791,796,797,798],[0]),([0,1,2,3,63,139],[17,277,279,280,405,425,426,684,804,805,806,807,808,809],[0]),([0,1,2,3,63,334],[17,96,282,305,405,425,426,807,816,817,818,819,820],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_31 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_31 = true := by decide +kernel
-def v0Block7_32 : List NodeSpec := [([0,1,2,3,5,63,337],[0,35,62,71,96,405,420,421,422,423,425,426,684,830],[0]),([0,1,2,3,63,335],[12,150,405,425,426,730,737,832,833,834,835,836,837],[0]),([0,1,2,3,63,336],[17,96,405,424,425,426,729,732,737,838,839,840,841],[0]),([0,1,2,3,4,5,63,88],[61,62,241,425,426],[0]),([0,1,2,3,4,5,35,64],[8,61,62],[0]),([0,1,2,3,4,5,36,64],[8,13,61,62,93,556,848],[0]),([0,1,3,4,5,344],[2,8,11,21,40,127,150,853,854,855,856],[0]),([0,1,2,3,5,13,70],[1,8,26,62,71,96,127,506,560,561,563,565,567,568,861],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_32 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_32 = true := by decide +kernel
-def v0Block7_33 : List NodeSpec := [([0,1,2,3,4,5,347],[0,1,2,8,21,40,41,61,62,63,64,127,499],[0]),([0,1,2,3,4,8,158],[11,17,26,30,40,205,209,211,212,213,405,446,510,511,616,865],[0]),([0,1,2,3,27,70],[17,26,150,203,217,224,405,565,567,568,861,866,867,868],[0]),([0,1,2,3,4,8,148],[20,30,115,127,128,129,384,405,429,430,510,511,674,807,872],[0]),([0,1,2,3,28,70],[127,384,405,433,564,565,567,568,616,680,871,873,874],[0]),([0,1,2,3,4,5,8,65],[1,2,13,21,22,26,62,507,875],[0]),([0,2,3,4,5,8,208],[2,21,30,62,150,405,507,876,877,878],[0]),([0,1,2,3,4,5,82],[0,2,21,41,61,62,63,64,150,405,507,879,880,881],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_33 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_33 = true := by decide +kernel
-def v0Block7_34 : List NodeSpec := [([0,1,2,3,4,5,8,82],[2,21,62,506,507,879],[0]),([0,1,2,3,4,5,8,83],[1,13,23,35,62,93,507,882],[0]),([0,1,2,3,4,5,8,86],[62,506,507,883],[0]),([0,1,3,4,8,187],[20,26,30,64,127,211,384,405,511,737,865,887,892],[0]),([0,1,2,4,38,68],[26,30,63,127,384,499,688,886,890,897,898,899],[0]),([0,1,2,3,38,70],[26,127,384,438,560,564,567,568,737,886,900,901,902],[0]),([0,1,2,3,39,70],[24,26,96,125,282,319,560,567,568,905,906,907],[0]),([0,1,2,3,4,5,141],[0,1,8,17,21,26,30,41,61,62,63,64,93,132,384,910,911],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_34 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_34 = true := by decide +kernel
-def v0Block7_35 : List NodeSpec := [([0,1,2,3,5,68,70],[1,8,26,62,123,127,405,506,560,561,563,565,567,568,912,913],[0]),([0,1,2,3,5,69,71],[1,8,26,61,127,507,917,918,919,920,921,922,923,924,925,926],[0]),([0,1,2,3,5,306],[8,17,24,62,96,561,564,934,935,936,937,938,939],[0]),([0,1,2,3,5,70,71],[8,61,150,405,506,507,561,568,919,920,921,925,926],[0]),([0,1,2,3,4,39,87],[30,40,41,63,115,124,128,281,282,319,320,630,940,941,942,943,944],[0]),([0,1,2,3,4,5,87,142],[21,25,30,40,41,150,629],[0]),([0,1,2,3,4,5,87,91],[30,40,41],[0]),([0,1,2,3,4,5,351],[0,1,2,8,21,40,41,61,62,63,64,127,392],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_35 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_35 = true := by decide +kernel
-def v0Block7_36 : List NodeSpec := [([0,1,2,3,4,38,87],[27,30,41,64,384,434,435,436,437,438,940,941,948,949],[0]),([0,1,2,3,4,352],[27,33,63,64,127,434,436,950,951,952,953,954],[0]),([0,1,2,3,4,38,352],[33,63,64,384,434,435,436,437,438,951],[0]),([0,1,2,3,4,353],[11,34,40,63,64,115,128,320,405,634,957,958,959,960],[0]),([0,1,2,3,4,39,243],[30,40,41,63,115,124,125,128,281,282,319,964,965,966],[0]),([0,1,3,4,10,187],[30,127,211,354,384,575,737,782,974,975,976],[0]),([0,1,2,3,4,355],[63,64,127,354,434,575,886,950,979,980,981,982],[0]),([0,1,2,3,4,245],[40,63,64,115,125,128,319,405,574,637,984,985,986,987],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_36 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_36 = true := by decide +kernel
-def v0Block7_37 : List NodeSpec := [([0,1,2,3,4,5,35,93],[17,46,61,62,232,233],[0]),([0,1,2,3,4,5,36,93],[17,62,93,234,235,994,995],[0]),([0,1,2,3,5,11,250],[1,8,41,54,60,62,150,363,364,369,370,371,372,373,996],[0]),([0,1,2,3,4,11,158],[11,17,26,30,40,55,56,205,209,211,212,213,324,446,640],[0]),([0,1,2,3,4,11,148],[17,26,30,50,55,56,115,127,128,129,429,430,807,872],[0]),([0,1,2,3,4,5,11,65],[1,2,21,22,26,46,60,62,875],[0]),([0,2,3,4,5,11,207],[1,8,21,30,60,62,127,150,1001,1002],[0]),([0,1,2,3,4,5,99],[0,1,10,21,41,60,61,62,63,64,150,405,1003,1004],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_37 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_37 = true := by decide +kernel
-def v0Block7_38 : List NodeSpec := [([0,1,2,3,4,5,11,83],[2,35,46,60,93],[0]),([0,1,2,3,4,5,103],[0,2,6,8,21,30,41,61,62,63,64,132,517,518,1010],[0]),([0,1,2,3,4,27,248],[21,26,40,63,202,203,205,216,217,224,1023,1024,1025,1026,1027],[0]),([0,1,2,4,5,357],[2,6,8,11,40,41,96,127,1032,1033,1034,1035],[0]),([0,1,2,3,27,250],[40,150,203,205,217,224,364,371,372,1037,1041],[0]),([0,1,2,3,4,308],[11,40,63,64,203,205,224,377,405,581,643,1042,1043,1045],[0]),([0,1,2,3,4,27,308],[21,63,64,202,203,205,216,217,377,581,1043,1045],[0]),([0,1,2,3,28,250],[40,150,364,366,371,372,384,431,433,737,871,1048,1049],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_38 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_38 = true := by decide +kernel
-def v0Block7_39 : List NodeSpec := [([0,1,2,3,4,359],[40,63,64,127,361,378,431,871,1050,1051,1052,1053],[0]),([0,1,2,3,5,251],[8,62,150,363,366,1038,1040,1058,1059,1060],[0]),([0,1,2,3,4,5,24,88],[10,11,21,26,61,62,181,182,241,287],[0]),([0,1,2,3,4,5,25,88],[10,21,26,61,62,197,198,199,241],[0]),([0,1,2,3,4,27,88],[11,21,26,30,63,202,203,205,216,217,222,224,287,383,649,650,711],[0]),([0,1,2,3,4,5,88,221],[8,10,11,21,26,29,30,123,287,1064],[0]),([0,1,2,3,4,5,88,222],[2,10,11,21,26,30,143,241,287,1066],[0]),([0,1,2,3,4,5,88,223],[2,11,21,26,123,241,287,1067],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_39 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_39 = true := by decide +kernel
-def v0Block7_40 : List NodeSpec := [([0,1,2,3,4,5,88,224],[11,21,26,143,287,1068],[0]),([0,1,2,3,4,39,88],[12,26,29,30,41,63,93,115,124,125,126,281,282,287,320,383,650,1069],[0]),([0,1,2,3,4,5,88,225],[2,10,61,62,241,305,1070],[0]),([0,1,2,3,4,5,88,226],[10,11,61,62,287,305,1071],[0]),([0,1,2,3,4,88,227],[11,30,64,123,143,287,305,383,384,385,649,650,680,1072,1073,1074],[0]),([0,1,2,3,4,5,88,105],[0,8,10,11,21,26,67,241,475,1078],[0]),([0,1,2,3,4,5,88,106],[0,8,10,11,21,26,241,287,1079,1080],[0]),([0,1,2,3,4,5,13,223],[0,2,8,21,26,68,69],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_40 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_40 = true := by decide +kernel
-def v0Block7_41 : List NodeSpec := [([0,1,2,3,4,5,13,159],[1,2,30,41,62,65,71,160,439],[0]),([0,1,2,3,4,5,364],[0,1,2,10,21,40,41,61,62,63,64,67,71,1086,1087,1088,1089],[0]),([0,1,2,3,4,5,13,178],[2,17,62,65,71,188,199,1090],[0]),([0,1,3,4,27,105],[11,17,26,30,64,67,222,475,1078,1091,1092,1093,1094],[0]),([0,1,2,4,13,158],[11,26,30,63,68,205,213,324,653,716,717,1096,1099],[0]),([0,1,2,3,4,28,88],[21,26,30,64,143,287,427,428,431,432,433,871,1102],[0]),([0,1,2,3,4,5,13,267],[0,2,21,40,70,71,387],[0]),([0,1,2,3,5,13,262],[26,62,71,96,1075,1076,1077,1104,1105,1106,1108,1109,1110],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_41 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_41 = true := by decide +kernel
-def v0Block7_42 : List NodeSpec := [([0,1,2,3,5,13,105,262],[70,1075,1106,1109],[0]),([0,1,2,3,4,5,13,264],[0,1,2,26,30,41,1111],[0]),([0,1,2,3,4,38,88],[26,30,41,64,207,287,434,435,436,437,438,886,1116],[0]),([0,1,2,3,4,13,187],[26,30,40,66,68,69,127,205,211,541,782,1096,1117,1118,1119],[0]),([0,1,2,3,4,13,139],[26,30,68,69,115,126,128,277,278,279,280,405,653,1120],[0]),([0,1,2,3,4,5,24,228],[6,8,21,30,35,61,62,132,296,300],[0]),([0,1,2,3,4,5,25,228],[8,62,199],[0]),([0,1,2,3,4,27,228],[21,26,30,63,132,202,203,205,216,217,222,224,300,1121],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_42 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_42 = true := by decide +kernel
-def v0Block7_43 : List NodeSpec := [([0,1,2,3,4,39,228],[12,26,30,41,63,115,124,125,126,281,282,300,319,320,1122],[0]),([0,1,2,3,4,5,367],[0,1,2,8,21,26,41,61,62,63,64,127,395,1128,1129],[0]),([0,1,2,3,4,5,14,159],[1,2,6,30,40,41,62,160,391,395,439],[0]),([0,1,2,3,4,5,368],[0,1,2,6,21,40,41,61,62,63,64,93,392,395,1131,1132,1133],[0]),([0,1,2,3,4,5,14,178],[1,17,199,391,395],[0]),([0,1,2,3,4,14,187],[26,30,40,127,205,211,384,393,396,397,541,782,1117,1118,1119],[0]),([0,1,2,3,4,14,139],[26,30,115,126,128,277,278,279,280,396,397,405,656,1120],[0]),([0,1,2,3,4,27,100],[11,21,26,40,63,202,205,216,217,222,224,291,447,1138],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_43 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_43 = true := by decide +kernel
-def v0Block7_44 : List NodeSpec := [([0,1,2,4,15,158],[11,26,30,40,78,205,213,324,405,659,1142,1143,1144,1145],[0]),([0,1,2,3,4,374],[11,40,63,64,78,205,222,405,659,1148,1149,1150,1151],[0]),([0,1,2,3,4,375],[40,63,64,74,79,127,428,431,1154,1155,1156,1157,1158],[0]),([0,1,2,3,4,5,101,270],[21,26,44,62,150,1163,1164],[0]),([0,1,2,3,4,5,101,271],[21,26,62,150,301,1165,1166],[0]),([0,1,2,3,4,5,101,215],[30,41,62,93,96,301],[0]),([0,1,2,3,4,5,101,114],[30,41,44,62,96,1167,1168],[0]),([0,1,2,3,4,28,101],[21,30,64,150,302,427,431,432,433,737,1170,1171],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_44 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_44 = true := by decide +kernel
-def v0Block7_45 : List NodeSpec := [([0,1,2,3,4,376],[30,63,86,90,127,150,428,433,737,1172,1173,1174,1175],[0]),([0,1,2,3,4,38,101],[26,30,41,64,302,434,435,437,438,737,1182,1183],[0]),([0,1,2,3,4,377],[26,63,86,90,96,127,436,438,737,950,1184,1185,1186,1187],[0]),([0,1,2,3,4,5,130],[0,1,2,10,11,14,21,26,29,41,61,62,63,64,111,113],[0]),([0,1,2,3,4,28,116],[17,21,26,30,40,64,427,428,431,432,433,769,1209,1210,1211,1212],[0]),([0,1,2,3,4,27,117],[21,26,40,63,202,203,205,216,217,224,1214,1216,1217,1218,1219],[0]),([0,1,2,4,18,158],[11,17,26,30,109,143,205,211,213,662,1222,1223,1226],[0]),([0,1,2,3,27,118],[17,26,40,105,107,108,205,217,1229,1230],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_45 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_45 = true := by decide +kernel
-def v0Block7_46 : List NodeSpec := [([0,1,2,4,18,148],[26,30,98,110,115,128,430,807,1233,1234],[0]),([0,1,2,3,28,118],[17,40,103,105,107,108,431,433,680,1235,1236],[0]),([0,1,2,3,5,119],[17,62,101,103,1237,1238,1239,1240,1241,1242],[0]),([0,1,2,3,4,5,47,131],[1,2,17,21,30,116,150,386,1243,1244],[0]),([0,1,2,3,4,5,131,132],[1,2,7,21,30,116,150,1243,1244],[0]),([0,1,2,3,4,5,131,137],[1,2,7,21],[0]),([0,1,2,3,4,5,49,131],[1,2],[0]),([0,1,2,3,4,39,131],[12,30,40,63,115,124,125,281,282,320,386,671,1243,1244,1245,1246],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_46 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_46 = true := by decide +kernel
-def v0Block7_47 : List NodeSpec := [([0,1,2,3,4,20,39],[30,40,41,63,115,124,125,281,282,319,1248,1250,1251,1252,1253],[0]),([0,1,2,3,4,5,110],[0,1,2,10,11,21,30,41,61,62,63,64],[0]),([0,1,2,3,4,21,38],[30,40,41,64,119,434,435,436,437,438,950,1254,1255,1256,1257],[0]),([0,1,2,3,4,38,131],[30,64,114,434,435,436,437,438,886,1243,1244,1260,1261],[0]),([0,1,3,4,19,187],[26,30,114,127,128,137,205,211,737,782,1262,1263],[0]),([0,1,3,4,19,139],[26,30,115,126,128,129,278,405,674,1266,1267,1268],[0]),([0,1,2,3,4,5,153],[0,2,14,21,26,30,40,41,61,62,63,64,148,1280],[0]),([0,1,2,4,22,158],[17,30,40,63,146,205,209,211,213,677,1289,1290,1291],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_47 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_47 = true := by decide +kernel
-def v0Block7_48 : List NodeSpec := [([0,1,2,4,22,148],[30,64,115,141,147,430,807,1294],[0]),([0,1,3,4,22,187],[26,30,40,64,127,141,147,205,211,541,737,1297],[0]),([0,1,3,4,22,139],[17,26,30,63,115,146,277,278,677,1300,1301,1302],[0]),([0,1,2,3,4,5,155],[0,1,2,11,21,35,41,61,62,63,64,126,1314,1315],[0]),([0,1,2,3,4,5,159,160],[1,2,17,40,62,439,1320,1321,1322,1325],[0]),([0,1,2,3,4,5,159,161],[1,2,21,40,62,160,1320,1321,1326,1329],[0]),([0,1,2,3,4,5,159,167],[1,2,8,21,62,160],[0]),([0,1,2,3,4,5,159,166],[1,2,62,439,1330],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_48 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_48 = true := by decide +kernel
-def v0Block7_49 : List NodeSpec := [([0,1,2,3,4,5,159,162],[21,30,40,41,62,160,1331,1332],[0]),([0,1,2,3,4,5,159,163],[30,40,41,62,439,1333,1334],[0]),([0,1,2,3,4,5,170],[0,1,2,21,30,41,61,62,63,64,166,168,1342,1343,1344,1345],[0]),([0,1,2,3,4,38,169],[30,40,41,64,168,170,434,435,436,437,438,737,1340,1341,1346],[0]),([0,1,2,3,4,38,159],[30,41,64,162,434,435,436,437,438,737,886,1320,1321,1349,1350],[0]),([0,1,3,4,24,187],[26,30,40,127,162,182,211,737,893,1118,1351,1352,1353,1355],[0]),([0,1,2,3,4,382],[40,63,64,162,182,434,438,737,1356,1357,1358,1359],[0]),([0,1,2,3,4,5,183],[0,2,10,11,14,21,26,30,41,45,61,62,63,64,199,200,1371,1372],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_49 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_49 = true := by decide +kernel
-def v0Block7_50 : List NodeSpec := [([0,1,2,3,4,38,179],[17,26,30,41,64,434,435,436,437,438,602,737,1369,1370,1374,1375],[0]),([0,1,3,4,25,187],[17,26,30,64,127,189,198,211,541,737,893,1118,1353,1384,1385],[0]),([0,1,2,3,4,158,184],[11,17,30,63,209,211,212,213,445,1389,1390,1391],[0]),([0,1,2,3,4,158,185],[11,26,30,63,127,205,209,211,212,213,405,1392,1393,1394,1395],[0]),([0,1,2,3,4,158,186],[11,26,30,63,205,209,210,211,212,213,324,1398,1399,1400],[0]),([0,1,2,3,4,158,187],[11,17,26,30,63,64,127,205,209,211,212,213,445,446,1117,1118,1119,1353],[0]),([0,1,2,3,4,28,65],[21,30,64,150,231,254,427,428,432,433,449,871,1401,1402,1403],[0]),([0,1,2,3,4,28,208],[21,30,64,150,427,428,431,432,433,877,1404,1405,1406],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_50 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_50 = true := by decide +kernel
-def v0Block7_51 : List NodeSpec := [([0,1,2,3,4,383],[63,64,150,234,271,431,433,737,1408,1409,1410,1411],[0]),([0,1,2,3,4,5,65,72],[1,2,45,62,150,231,875,1403,1412,1414],[0]),([0,1,2,3,4,5,65,204],[1,2,22,30,62,150,231,252,1403,1415],[0]),([0,1,2,3,4,5,65,205],[1,2,22,62,1416,1417],[0]),([0,1,2,3,4,5,65,73],[1,2,62,875,1418],[0]),([0,1,2,3,4,5,65,66],[21,26,62,150,875,1420,1421],[0]),([0,1,2,3,4,5,65,67],[21,22,26,62,150,1422,1423],[0]),([0,1,2,3,4,5,81],[0,2,10,11,21,26,30,41,45,61,62,63,64,267,270],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_51 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_51 = true := by decide +kernel
-def v0Block7_52 : List NodeSpec := [([0,1,2,3,4,38,208],[26,30,41,64,405,434,435,436,437,438,950,1405,1406,1431,1433,1434],[0]),([0,1,2,3,4,38,65],[26,30,64,231,254,434,435,436,437,438,886,1403,1442,1443],[0]),([0,1,2,3,4,5,217],[0,1,2,10,11,21,26,29,41,45,61,62,63,64,274,1451,1452],[0]),([0,1,2,3,4,187,349],[11,17,26,30,64,127,211,782,1117,1118,1464,1465,1466],[0]),([0,1,2,3,4,187,350],[26,30,64,127,211,384,782,1117,1118,1354,1467,1468,1469],[0]),([0,1,2,3,139,218],[17,26,128,279,280,405,808,1470,1471,1472,1473,1474],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test7_52 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Block7_52 = true := by decide +kernel
-def v0Nodes7 : List NodeSpec := v0Block7_0 ++ v0Block7_1 ++ v0Block7_2 ++ v0Block7_3 ++ v0Block7_4 ++ v0Block7_5 ++ v0Block7_6 ++ v0Block7_7 ++ v0Block7_8 ++ v0Block7_9 ++ v0Block7_10 ++ v0Block7_11 ++ v0Block7_12 ++ v0Block7_13 ++ v0Block7_14 ++ v0Block7_15 ++ v0Block7_16 ++ v0Block7_17 ++ v0Block7_18 ++ v0Block7_19 ++ v0Block7_20 ++ v0Block7_21 ++ v0Block7_22 ++ v0Block7_23 ++ v0Block7_24 ++ v0Block7_25 ++ v0Block7_26 ++ v0Block7_27 ++ v0Block7_28 ++ v0Block7_29 ++ v0Block7_30 ++ v0Block7_31 ++ v0Block7_32 ++ v0Block7_33 ++ v0Block7_34 ++ v0Block7_35 ++ v0Block7_36 ++ v0Block7_37 ++ v0Block7_38 ++ v0Block7_39 ++ v0Block7_40 ++ v0Block7_41 ++ v0Block7_42 ++ v0Block7_43 ++ v0Block7_44 ++ v0Block7_45 ++ v0Block7_46 ++ v0Block7_47 ++ v0Block7_48 ++ v0Block7_49 ++ v0Block7_50 ++ v0Block7_51 ++ v0Block7_52
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check7 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket6 7 v0Nodes7 = true := by
-  unfold v0Nodes7 checkNodesBT
-  simp only [List.all_append, Bool.and_eq_true]
-  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨v0Test7_0,v0Test7_1⟩,v0Test7_2⟩,v0Test7_3⟩,v0Test7_4⟩,v0Test7_5⟩,v0Test7_6⟩,v0Test7_7⟩,v0Test7_8⟩,v0Test7_9⟩,v0Test7_10⟩,v0Test7_11⟩,v0Test7_12⟩,v0Test7_13⟩,v0Test7_14⟩,v0Test7_15⟩,v0Test7_16⟩,v0Test7_17⟩,v0Test7_18⟩,v0Test7_19⟩,v0Test7_20⟩,v0Test7_21⟩,v0Test7_22⟩,v0Test7_23⟩,v0Test7_24⟩,v0Test7_25⟩,v0Test7_26⟩,v0Test7_27⟩,v0Test7_28⟩,v0Test7_29⟩,v0Test7_30⟩,v0Test7_31⟩,v0Test7_32⟩,v0Test7_33⟩,v0Test7_34⟩,v0Test7_35⟩,v0Test7_36⟩,v0Test7_37⟩,v0Test7_38⟩,v0Test7_39⟩,v0Test7_40⟩,v0Test7_41⟩,v0Test7_42⟩,v0Test7_43⟩,v0Test7_44⟩,v0Test7_45⟩,v0Test7_46⟩,v0Test7_47⟩,v0Test7_48⟩,v0Test7_49⟩,v0Test7_50⟩,v0Test7_51⟩,v0Test7_52⟩
+lemma v0Check7 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Empty 7 v0Nodes7 = true := v0Test7_0
 def v0Bucket7 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes7
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Bucket7Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 7 xs.toFinset) v0Bucket7 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0Bucket6Ok v0Check7
-def v0Block8_0 : List NodeSpec := [([1,2,3,4,5,6,7],[0,1,2,3,4,5,6,10,11,12],[0]),([0,2,3,4,5,6,8],[0,1,13,14,15,16,17,18,19,20,21,24],[0]),([0,1,2,3,4,5,6,9],[0,1,2,8,11,15,17,21,25,26,27,28,29,33,34,38,39,42,43,44,45],[0]),([0,2,3,4,5,6,11],[0,1,2,10,14,15,17,21,24,46,47,48,49,50],[0]),([0,1,2,3,4,5,6,11],[0,1,2,8,11,15,21,29,38,39,44,45,46,47,48,49,50,54,55,56,59,60],[0]),([0,1,2,3,4,5,6,13],[0,1,2,8,11,15,17,29,35,38,39,41,44,45,65,66,67,68,69,70,71],[0]),([0,1,2,3,4,5,6,15],[0,1,2,8,11,15,17,29,30,38,39,41,44,45,72,73,74,75,78,79,80,81],[0]),([0,1,2,3,4,5,6,16],[0,1,2,15,17,29,38,39,44,45,61,62,84,85,86,87,89,90,91,92,93],[0])]
+lemma v0Bucket7Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 7 xs.toFinset) v0Bucket7 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0EmptyOk v0Check7
+def v0Block8_0 : List NodeSpec := [0x1e71a61651240e30a2061020300407f,0xaa89a48a079c69859428803803c7f,0x36d32c2eb1e71a6142880400387f,0x40fbceb8b9e71a6142881840480407f,0x12c91c509e71a61650a20405003c7f].map (unpack6node 6 4 6 1)
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0Test8_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_0 = true := by decide +kernel
-def v0Block8_1 : List NodeSpec := [([0,1,2,3,4,5,6,18],[0,1,2,6,14,15,17,21,24,26,29,30,35,38,39,41,44,45,97,98,99,100,109,110],[0]),([0,1,2,3,4,5,6,19],[0,1,2,7,15,17,21,26,29,30,38,39,41,44,45,114,129,135,136,137],[0]),([0,1,2,3,4,5,6,22],[0,1,2,9,14,15,17,21,24,26,29,30,38,39,40,41,44,45,141,144,145,146,147],[0]),([0,1,2,3,4,5,6,23],[0,1,2,6,15,21,26,29,30,35,38,39,41,44,45,149,151,155,156,157,158],[0]),([0,1,2,3,4,5,6,24],[0,1,2,10,15,21,26,29,38,39,44,45,61,62,85,93,160,162,176,180,181,182],[0]),([0,1,2,3,4,5,6,25],[0,1,2,10,14,15,17,21,26,29,38,39,44,45,61,62,85,93,188,189,193,197,198,199],[0]),([0,1,2,3,4,6,27],[11,15,17,21,26,38,39,63,85,132,202,203,204,205,216,217],[0]),([0,1,2,3,4,5,29],[1,8,15,26,30,41,61,62,63,64,123,226,227,228,229,230],[0])]
+def v0Nodes8 : List NodeSpec := v0Block8_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Test8_1 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_1 = true := by decide +kernel
-def v0Block8_2 : List NodeSpec := [([0,1,2,3,4,5,6,30],[0,1,2,8,15,17,21,26,29,38,39,40,44,45,143,150,237,238,240,242,244],[0]),([0,1,2,3,4,5,31],[0,1,2,15,17,21,26,30,41,61,62,63,64,76,77,123,172,245,246],[0]),([0,1,2,3,4,5,6,31],[0,1,2,8,15,17,21,24,29,38,39,44,45,76,77,123,172,245,246],[0]),([0,1,2,3,4,5,6,35],[0,1,2,10,15,17,22,30,38,39,41,44,45,61,62,85,232,233,254,259],[0]),([0,1,2,3,4,5,6,36],[0,1,2,10,15,17,23,29,30,35,38,39,41,44,45,61,62,85,93,234,235,271,272],[0]),([0,1,2,3,4,6,39],[11,24,29,30,38,39,41,63,85,115,123,124,125,128,276,281,282],[0]),([0,1,2,3,4,5,40],[0,1,2,21,26,29,30,31,32,41,61,62,63,64,93,132,241,260,287],[0]),([0,1,2,3,4,5,6,40],[0,1,2,8,15,17,29,31,32,38,39,41,44,45,132,241,260,287],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_2 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_2 = true := by decide +kernel
-def v0Block8_3 : List NodeSpec := [([0,1,2,3,4,5,6,41],[0,1,2,8,15,17,29,30,35,38,39,40,41,44,45,96,208,247,264,290,291],[0]),([0,1,2,3,4,5,42],[1,8,21,26,29,30,61,62,63,64,93,132,296,297,298,299,300],[0]),([0,1,2,3,4,5,6,45],[0,1,15,17,29,38,39,44,45,61,62,85,96,150,249,250,301,302],[0]),([0,1,2,3,4,6,46],[1,24,38,39,64,85,123,127,132,138,143,294,305],[0]),([0,2,3,4,5,7,8],[0,1,2,8,13,17,20,21,24,306,307,308,309,310],[0]),([0,2,3,4,5,7,11],[0,2,8,10,11,21,46,50,306,307,311,312,313],[0]),([0,1,2,3,4,5,7,18],[0,1,2,6,8,17,21,26,30,35,41,97,98,99,100,109,110,306,307,314,315,316,317,318],[0]),([0,1,2,3,4,5,7,19],[0,1,2,7,8,17,21,26,30,41,114,129,135,136,137,307,314,315,316,317,318],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_3 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_3 = true := by decide +kernel
-def v0Block8_4 : List NodeSpec := [([0,1,2,3,4,5,7,22],[0,1,2,8,9,17,21,24,26,30,40,41,141,144,145,146,147,306,307,314,315,316,317,318],[0]),([0,1,2,3,4,5,7,23],[0,1,2,6,8,21,26,30,35,41,149,151,155,156,157,158,307,314,315,316,317,318],[0]),([0,1,2,3,4,5,7,24],[0,1,2,8,10,21,26,61,62,93,160,162,176,181,182,307,314,315,316,317,318,321,322],[0]),([0,1,2,3,4,5,7,25],[0,1,2,8,10,17,21,26,61,62,93,188,189,193,197,198,199,306,307,314,315,316,317,318,321],[0]),([0,1,2,3,4,7,27],[11,17,21,26,63,132,202,205,216,217,222,224,307,315,316,321,323],[0]),([0,1,2,3,4,5,32],[2,8,10,11,17,26,30,41,61,62,63,64,307,325,326,327,328,329],[0]),([0,1,2,3,4,5,33],[0,1,2,8,21,26,30,41,61,62,63,64,123,307,330,331,332,333,334],[0]),([0,1,2,3,4,5,7,35],[0,1,2,8,10,17,22,30,41,61,62,232,233,254,259,307,314,315,316,318,321],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_4 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_4 = true := by decide +kernel
-def v0Block8_5 : List NodeSpec := [([0,1,2,3,4,5,7,36],[0,1,2,8,10,17,23,30,35,41,61,62,234,235,271,272,307,314,315,316,317,318,321],[0]),([0,1,2,3,4,7,39],[11,24,30,41,63,115,123,124,128,281,282,315,316,317,319,320,321,335],[0]),([0,1,2,3,4,5,43],[0,1,2,8,21,26,30,41,61,62,63,64,93,132,317,336,337,338,339,340],[0]),([0,1,2,3,4,5,44],[2,10,11,21,26,30,61,62,63,64,317,341,342,343,344,345],[0]),([0,1,3,4,5,8,58],[0,2,8,13,20,21,26,123,346,347,348,349],[0]),([0,1,3,4,5,10,58],[0,2,8,21,26,40,150,346,350,351,352,353,354],[0]),([0,1,2,3,4,5,12,58],[0,1,2,8,21,26,30,40,41,346,358,359,360,361,362,368,373,374,375,376,377,378],[0]),([0,1,2,3,4,5,13,58],[0,1,2,8,21,26,30,41,65,66,67,68,69,70,71,360,362,368,375,376],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_5 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_5 = true := by decide +kernel
-def v0Block8_6 : List NodeSpec := [([0,1,2,3,4,5,14,58],[0,1,2,8,21,26,30,41,346,360,362,368,375,376,391,392,393,394,395,396,397],[0]),([0,1,2,3,4,5,15,58],[0,1,2,8,21,26,30,35,40,41,72,74,75,78,79,80,81,360,362,368,375,376],[0]),([0,1,2,3,4,5,16,58],[0,1,2,8,21,26,61,62,84,86,87,89,90,92,150,360,362,368,375,376,404,405],[0]),([0,1,2,3,4,5,17,58],[0,1,2,8,10,21,26,61,62,150,346,360,362,368,375,376,404,405,410,411,412,413,414,415],[0]),([0,1,2,3,4,5,235],[0,2,6,10,11,17,21,26,30,41,61,62,63,64,416,417],[0]),([0,1,2,3,4,5,58,235],[0,1,2,6,8,10,17,21,26,123,360,362,368,375,376,416,417],[0]),([0,1,2,3,4,5,203],[0,1,8,21,26,30,41,61,62,63,64,127,441,442],[0]),([0,1,2,3,4,5,58,203],[0,1,2,8,21,26,123,346,360,362,368,375,376,441,442],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_6 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_6 = true := by decide +kernel
-def v0Block8_7 : List NodeSpec := [([0,1,2,3,4,27,58],[11,21,26,40,64,132,202,205,216,217,375,376,404,443],[0]),([0,1,2,3,4,5,35,58],[0,8,10,21,22,26,30,41,61,62,150,232,233,254,259,362,368,375,376,404],[0]),([0,1,2,3,4,5,36,58],[0,8,10,21,23,26,30,35,41,61,62,93,150,234,235,271,272,360,362,368,375,376,404],[0]),([0,1,2,3,4,39,58],[11,26,30,41,63,115,123,124,128,281,282,360,375,376,404,456],[0]),([0,1,2,3,4,5,133],[0,1,2,7,21,26,30,61,62,63,64,93,114,132,386,405,457],[0]),([0,1,2,3,4,5,58,133],[0,7,8,21,26,30,41,93,114,123,360,362,368,375,376,386,405,457],[0]),([0,1,2,3,4,5,58,238],[0,6,8,21,26,30,35,40,41,96,360,362,368,375,376,458,459,460,461,462,463],[0]),([0,1,2,3,4,5,134],[1,2,17,26,30,40,61,62,63,64,93,386,405,464,465,466],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_7 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_7 = true := by decide +kernel
-def v0Block8_8 : List NodeSpec := [([0,1,2,3,4,5,58,165],[0,8,21,26,61,62,96,150,160,162,360,362,368,375,376,404,405,439,467],[0]),([0,1,3,4,5,8,59],[0,2,8,13,20,21,24,150,468,469,470,471],[0]),([0,1,2,3,4,5,13,59],[0,1,2,8,17,21,26,30,40,41,65,66,67,68,69,70,71,472,473,474,476,477],[0]),([0,1,2,3,4,5,14,59],[0,1,2,8,17,21,26,30,40,41,391,392,393,394,395,396,397,468,472,473,474,476,477],[0]),([0,1,2,3,4,5,293],[0,2,11,17,21,30,41,61,62,63,64,150,478,479,480,481,482],[0]),([0,1,2,3,4,5,294],[0,1,8,21,24,30,41,61,62,63,64,150,483,484,485,486,487],[0]),([0,1,2,3,4,39,59],[11,24,30,40,41,63,115,124,128,281,282,472,473,474,488,489],[0]),([0,1,2,3,4,5,295],[0,1,2,21,30,40,61,62,63,64,150,474,494,495,496,497,498],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_8 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_8 = true := by decide +kernel
-def v0Block8_9 : List NodeSpec := [([0,1,2,3,4,5,8,60],[0,1,2,8,13,20,21,26,30,40,41,96,499,500,501,502,503,504,505,506,507,508,509,510,511],[0]),([0,1,2,3,4,5,11,60],[0,1,2,8,17,21,26,30,40,41,46,50,54,55,56,59,60,500,502,504,505,508,509,516],[0]),([0,1,2,4,5,14,60],[0,2,8,17,40,41,96,391,393,501,509,522,523,524],[0]),([0,1,2,3,4,5,220],[0,2,10,11,21,26,40,41,61,62,63,64,96,241,287],[0]),([0,1,2,3,4,5,298],[0,1,8,21,26,40,41,61,62,63,64,96,526,527,528,529,533],[0]),([0,1,2,4,5,22,60],[0,8,9,21,30,40,41,96,141,500,502,509,534,535,536],[0]),([0,1,2,3,4,27,60],[11,21,26,40,63,202,205,216,217,500,508,509,537,538],[0]),([0,1,2,3,4,5,299],[0,1,2,21,26,30,40,41,61,62,63,64,96,500,548,549,550,551,552],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_9 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_9 = true := by decide +kernel
-def v0Block8_10 : List NodeSpec := [([0,1,2,3,4,5,8,61],[0,1,2,8,13,17,20,21,24,26,30,35,41,418,419,499,506,507,510,511,553,554,557,558,559,562],[0]),([0,1,2,3,4,5,9,61],[0,1,2,8,17,21,25,26,27,28,30,33,34,35,40,41,42,43,418,419,557,559,562,569],[0]),([0,1,2,3,4,5,10,61],[0,1,2,8,21,26,30,35,40,41,350,354,418,419,553,557,559,562,570,571,572,573,574,575],[0]),([0,1,2,3,4,5,11,61],[0,1,2,8,17,21,24,26,30,35,41,46,50,54,55,56,59,60,418,419,554,557,559,562,576],[0]),([0,1,2,4,5,12,61],[0,2,8,17,30,35,40,41,96,358,361,419,553,577,578,579],[0]),([0,1,2,4,5,14,61],[0,2,8,17,30,41,93,132,391,393,419,553,583,584,585],[0]),([0,1,2,3,4,5,16,61],[0,1,2,8,17,30,35,41,61,62,84,86,87,89,90,92,96,405,418,419,557,559,562,586,587],[0]),([0,1,2,3,4,5,17,61],[0,1,2,8,17,30,35,41,61,62,96,405,410,411,412,413,414,415,418,419,553,557,559,562,586,588],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_10 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_10 = true := by decide +kernel
-def v0Block8_11 : List NodeSpec := [([0,1,2,3,4,5,237],[0,2,10,11,21,26,30,35,41,61,62,63,64,126,589,590],[0]),([0,1,2,3,4,5,229],[0,1,8,21,26,30,35,41,61,62,63,64,93,127,591,592],[0]),([0,1,2,4,5,18,61],[0,8,17,21,30,35,41,96,97,98,419,554,557,593,594,595],[0]),([0,1,2,4,5,22,61],[0,8,9,21,30,41,132,141,405,419,554,557,596,597,598],[0]),([0,1,2,3,4,5,24,61],[0,8,10,21,26,30,35,40,41,61,62,93,160,162,176,181,182,418,419,557,559,562,586,600,601],[0]),([0,1,2,3,4,5,25,61],[0,8,10,17,21,26,30,35,41,61,62,93,96,188,189,193,197,198,418,419,554,557,559,562,586,603],[0]),([0,1,2,3,4,27,61],[11,17,21,26,30,63,132,202,205,216,217,418,419,447,557,586,604],[0]),([0,1,2,3,4,5,231],[0,1,2,21,26,30,35,41,61,62,63,64,93,97,98,405,608,609],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_11 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_11 = true := by decide +kernel
-def v0Block8_12 : List NodeSpec := [([0,1,2,3,4,39,61],[24,30,35,40,41,64,115,124,126,281,282,418,419,586,610],[0]),([0,1,2,3,5,8,62],[0,8,10,13,20,61,93,506,611,612,613,614,615,616,617,618,619],[0]),([0,1,2,3,5,9,62],[0,8,10,25,27,42,61,93,611,617,618,619,625,632,633,634],[0]),([0,1,2,3,5,10,62],[0,8,61,93,199,350,354,572,611,612,617,618,619,635,636,637],[0]),([0,1,2,3,5,11,62],[0,8,10,17,46,50,59,61,93,611,615,617,618,619,625,638,639,640],[0]),([0,1,2,3,5,12,62],[0,8,17,61,358,361,373,611,612,617,618,619,641,642,643],[0]),([0,1,2,3,5,13,62],[0,8,10,17,61,65,66,70,611,617,618,619,625,626,651,652,653],[0]),([0,1,2,3,5,14,62],[0,8,10,17,61,93,391,393,394,611,612,617,618,619,626,654,655,656],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_12 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_12 = true := by decide +kernel
-def v0Block8_13 : List NodeSpec := [([0,1,2,3,5,15,62],[0,8,10,17,35,61,72,74,80,611,617,618,619,625,657,658,659],[0]),([0,1,2,3,5,18,62],[0,8,10,17,35,61,97,98,99,611,615,617,618,619,660,661,662],[0]),([0,1,2,3,5,19,62],[0,7,8,10,17,61,114,135,199,611,617,618,619,626,672,673,674],[0]),([0,1,2,3,5,22,62],[0,8,9,10,17,61,93,141,144,611,615,617,618,619,626,631,675,676,677],[0]),([0,1,2,3,5,23,62],[0,8,10,35,61,149,151,155,199,611,617,618,619,678,679],[0]),([0,1,2,3,5,8,63],[0,8,13,17,20,24,62,91,150,405,420,423,425,426,506,507,681,682,683,684],[0]),([0,1,2,3,5,9,63],[0,8,17,25,27,42,43,62,150,405,420,421,423,425,426,695,696],[0]),([0,1,2,3,5,10,63],[0,8,62,150,350,354,405,420,423,425,426,572,573,681,697,698],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_13 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_13 = true := by decide +kernel
-def v0Block8_14 : List NodeSpec := [([0,1,2,3,5,11,63],[0,8,17,24,46,50,59,60,62,91,150,405,420,421,423,425,426,684,699,700],[0]),([0,1,2,3,5,12,63],[0,8,17,62,96,358,361,373,374,405,420,423,425,426,681,702,703,704],[0]),([0,1,2,3,5,13,63],[0,8,17,62,65,66,70,71,91,405,420,421,423,424,425,426,709,710],[0]),([0,1,2,3,5,14,63],[0,8,17,62,91,391,393,394,395,405,420,423,424,425,426,681,739,740],[0]),([0,1,2,3,5,15,63],[0,8,17,35,62,72,74,80,81,96,405,420,421,423,425,426,704,746,747],[0]),([0,1,2,3,5,63,278],[0,8,17,61,62,91,96,150,405,420,421,423,425,426,748,749,750,751,752,753],[0]),([0,1,2,3,5,63,279],[0,8,17,61,62,96,150,405,420,423,425,426,681,752,758,759,760,761,762],[0]),([0,1,2,3,5,18,63],[0,8,17,35,62,96,97,98,99,100,150,420,423,425,426,684,765,766],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_14 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_14 = true := by decide +kernel
-def v0Block8_15 : List NodeSpec := [([0,1,2,3,5,19,63],[0,7,8,17,62,114,135,136,150,405,420,423,424,425,426,775,776],[0]),([0,1,2,3,5,22,63],[0,8,9,17,62,141,144,145,150,405,420,423,424,425,426,684,704,777,778],[0]),([0,1,2,3,5,23,63],[0,8,35,62,149,150,151,155,156,420,423,425,426,779,780],[0]),([0,1,2,3,27,63],[17,150,202,216,217,405,420,425,426,752],[0]),([0,1,2,3,5,63,280],[0,8,61,62,91,150,405,420,423,425,426,704,788,789,790,791,796],[0]),([0,1,2,3,5,63,281],[0,8,17,61,62,96,150,405,420,423,425,426,799,800,801,802,803],[0]),([0,1,2,3,39,63],[24,96,124,281,282,405,423,425,426,752],[0]),([0,1,2,3,5,63,282],[0,8,17,61,62,91,96,150,405,420,423,424,425,426,821,822,823,824,825],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_15 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_15 = true := by decide +kernel
-def v0Block8_16 : List NodeSpec := [([0,1,2,3,5,63,283],[0,8,17,35,61,62,150,405,420,423,425,426,826,827,828,829,831],[0]),([0,1,2,3,63,284],[24,62,96,150,405,425,426,724,725],[0]),([0,1,2,3,4,5,8,63],[0,1,2,8,13,20,21,61,62,91,150,405,420,423,425,426,499,506,507,510,511,616,682,683],[0]),([0,1,2,3,4,5,11,63],[0,1,2,8,10,17,21,46,50,54,55,56,59,60,61,62,91,150,405,420,423,425,426,640,699,700],[0]),([0,1,2,3,4,5,13,63],[0,1,2,8,10,17,30,41,61,62,65,66,67,68,69,70,71,91,96,405,420,423,425,426,653,709,710],[0]),([0,1,2,3,4,5,14,63],[0,1,2,8,17,30,41,61,62,91,96,391,392,393,394,395,396,397,405,420,423,425,426,656,739,740],[0]),([0,1,2,3,4,5,278],[0,2,21,26,30,41,61,62,63,64,96,150,405,748,749,750,751,753,842],[0]),([0,1,2,3,4,5,279],[0,1,21,26,30,41,61,62,63,64,96,150,405,758,759,760,761,762,843],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_16 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_16 = true := by decide +kernel
-def v0Block8_17 : List NodeSpec := [([0,1,2,3,4,5,281],[0,1,2,30,41,61,62,63,64,96,150,405,420,799,800,801,802,803,844],[0]),([0,1,2,3,4,5,282],[0,1,2,21,26,30,61,62,63,64,150,405,423,821,822,823,824,825,845],[0]),([0,1,2,3,4,5,64],[0,1,2,8,13,17,20,21,24,26,30,41,61,62,63,64,556,846,847,848],[0]),([0,1,3,4,5,8,9],[1,2,8,11,21,127,150,849,850,851,852],[0]),([0,1,3,4,5,8,11],[0,1,2,8,10,11,13,21,46,127,857,858,859,860],[0]),([0,1,2,3,4,5,8,13],[1,2,8,11,13,21,26,30,40,41,65,67,68,69,70,71,127,499,506,507,510,511],[0]),([0,1,2,3,4,5,8,15],[1,2,8,13,21,26,30,40,41,72,75,78,79,80,81,96,127,499,506,507,510,511,862],[0]),([0,1,2,3,4,5,8,16],[1,2,8,13,21,61,62,84,87,89,90,92,127,150,199,405,499,506,507,510,511,616],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_17 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_17 = true := by decide +kernel
-def v0Block8_18 : List NodeSpec := [([0,1,2,3,4,8,27],[11,17,21,26,40,63,64,132,202,203,205,216,217,224,510,511,616,863,864],[0]),([0,1,2,3,4,8,28],[20,21,30,63,64,127,150,384,427,431,432,433,510,511,869,870,871],[0]),([0,1,2,3,4,5,11],[0,2,17,21,30,41,46,54,55,56,59,61,62,63,64],[0]),([0,1,2,3,4,5,8,35],[1,2,10,13,21,22,26,30,41,61,62,150,232,233,259,405,506,507,510,511,616],[0]),([0,1,2,3,4,5,8,36],[1,2,10,13,21,23,30,41,61,62,93,150,234,235,272,499,506,507,510,511,616],[0]),([0,1,2,3,4,8,38],[20,26,30,41,64,127,384,405,434,435,437,438,499,510,511,884,885,886],[0]),([0,1,2,3,4,8,39],[11,24,26,30,41,63,115,123,124,125,128,281,282,319,499,510,511,616,903,904],[0]),([0,1,2,3,4,5,68],[0,1,2,8,21,26,30,41,61,62,63,64,93,132,405,499,685,686,890,908,909],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_18 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_18 = true := by decide +kernel
-def v0Block8_19 : List NodeSpec := [([0,1,2,3,4,5,8,68],[1,2,8,13,21,26,41,93,123,127,405,499,506,507,510,511,685,686,890,908,909],[0]),([0,1,2,3,4,5,8,69],[1,2,8,13,21,26,30,40,41,96,127,499,506,507,510,511,914,915,916,917,927],[0]),([0,1,2,3,4,5,51],[0,1,8,26,30,61,62,63,64,928,929,930,931,932,933],[0]),([0,1,2,3,5,70],[1,8,26,62,96,506,561,565,567,568],[0]),([0,1,2,3,5,8,70],[1,8,26,61,96,123,127,150,405,506,507,561,565,567,568],[0]),([0,1,2,3,4,5,8,70],[1,8,13,21,61,62,96,127,150,405,499,506,507,510,511,561,565,567,568,616],[0]),([0,1,2,3,5,8,71],[1,8,26,62,93,127,506,616,920,921,925,926],[0]),([0,1,2,3,4,5,87],[0,2,8,21,25,27,30,40,41,61,62,63,64,150,629,940,941],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_19 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_19 = true := by decide +kernel
-def v0Block8_20 : List NodeSpec := [([0,1,2,3,4,5,9,14],[1,2,8,21,25,26,28,30,33,34,40,41,42,43,127,391,392,394,395,396,397,945],[0]),([0,1,2,3,4,9,38],[26,27,28,30,33,34,40,41,64,127,434,435,436,437,438,946,947,950],[0]),([0,1,2,3,4,9,39],[11,28,30,33,34,40,41,63,115,124,128,281,282,320,405,634,955,956],[0]),([0,1,2,3,4,5,89],[0,2,21,28,30,36,37,40,41,61,62,63,64,93,150,405,961,962],[0]),([0,1,2,3,4,5,243],[0,1,8,21,30,41,61,62,63,64,150,350,354,963,964,965],[0]),([0,1,3,4,5,10,11],[2,8,11,21,127,150,967,968,969,970],[0]),([0,1,2,3,4,5,10,13],[1,2,8,21,26,30,40,41,65,67,68,69,70,71,127,350,570,572,573,574,575,971],[0]),([0,1,2,3,4,5,8],[0,1,2,8,13,21,30,41,61,62,63,64,499,506,510,511],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_20 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_20 = true := by decide +kernel
-def v0Block8_21 : List NodeSpec := [([0,1,2,3,4,10,38],[30,40,41,64,127,354,384,434,435,437,438,570,574,575,886,950,972,973],[0]),([0,1,2,3,4,10,39],[11,30,40,41,63,115,123,124,125,128,281,282,319,355,405,570,574,575,637,983],[0]),([0,1,2,3,4,5,244],[0,1,8,21,30,40,41,61,62,63,64,93,150,405,570,988,989,990,991],[0]),([0,1,2,3,4,5,93],[0,1,2,8,17,21,24,26,30,41,46,50,61,62,63,64,992,993,994,995],[0]),([0,1,2,3,4,5,11,12],[1,2,8,21,26,30,40,41,46,54,55,56,59,60,127,358,359,373,374,377,378,996],[0]),([0,1,2,3,4,5,11,14],[1,2,8,11,21,26,30,40,41,46,54,55,56,59,60,127,391,392,394,395,396,397],[0]),([0,1,2,3,4,11,27],[11,17,21,26,40,55,56,63,64,132,202,205,216,217,222,640,997,998],[0]),([0,1,2,3,4,11,28],[17,21,26,30,50,55,56,63,64,127,150,427,428,431,432,433,999,1000],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_21 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_21 = true := by decide +kernel
-def v0Block8_22 : List NodeSpec := [([0,1,2,3,4,5,11,35],[1,2,10,21,22,30,41,46,55,56,59,60,61,62,150,232,233,259,405,640],[0]),([0,1,2,3,4,5,11,36],[1,2,10,21,23,30,41,46,54,55,56,59,60,61,62,93,150,234,235,272,640],[0]),([0,1,2,3,4,11,38],[17,26,30,41,50,54,55,56,64,127,405,434,435,436,437,438,1005,1006],[0]),([0,1,2,3,4,11,39],[11,24,26,30,41,54,55,56,63,115,123,124,128,281,282,320,640,1007,1008],[0]),([0,1,2,3,4,5,94],[0,1,2,10,21,26,30,41,54,57,58,61,62,63,64,93,132,405,517,701,1009],[0]),([0,1,2,3,4,5,11,94],[1,2,10,11,17,21,26,41,46,54,55,56,57,58,59,60,517,701,1009],[0]),([0,1,2,3,4,5,11,95],[2,10,17,21,26,30,40,41,46,54,55,56,59,60,96,1011,1012,1013,1014,1015],[0]),([0,1,2,3,4,5,54],[0,2,10,17,26,30,61,62,63,64,1016,1017,1018,1019,1020,1021],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_22 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_22 = true := by decide +kernel
-def v0Block8_23 : List NodeSpec := [([0,1,2,3,4,5,248],[0,1,8,21,26,40,41,61,62,63,64,96,358,361,1022,1023,1024],[0]),([0,1,2,4,5,12,13],[1,2,8,11,40,41,96,127,1028,1029,1030,1031],[0]),([0,1,2,3,4,5,14],[0,1,2,8,21,26,41,61,62,63,64,391,392,394,396,397],[0]),([0,1,2,3,4,12,27],[11,21,26,40,63,132,202,203,205,216,217,224,359,377,378,405,580,643,1036],[0]),([0,1,2,3,4,12,28],[21,26,30,40,64,127,359,361,377,378,384,427,431,432,433,871,1046,1047],[0]),([0,1,2,3,4,5,249],[0,1,8,17,21,26,40,41,61,62,63,64,96,359,1054,1055,1056,1057],[0]),([0,1,2,3,5,250],[1,8,41,62,150,363,371,372,373],[0]),([0,1,2,3,4,5,88],[0,1,2,8,10,21,26,29,30,41,61,62,63,64,241,287],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_23 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_23 = true := by decide +kernel
-def v0Block8_24 : List NodeSpec := [([0,1,2,3,4,5,13,88],[0,1,2,8,10,11,29,30,41,65,66,67,68,69,70,71,241,287],[0]),([0,1,2,4,5,13,14],[0,1,2,8,10,11,30,41,65,391,1081,1082,1083,1084],[0]),([0,1,2,3,4,5,13,24],[1,2,10,21,26,30,40,41,61,62,65,67,68,69,70,71,160,176,181,182,653,1085],[0]),([0,1,2,3,4,5,13,25],[1,2,10,21,26,30,41,61,62,65,67,68,69,70,71,96,188,193,197,198,199,405,653],[0]),([0,1,2,3,4,13,27],[11,21,26,30,63,67,68,69,132,202,205,216,217,222,653,712,713],[0]),([0,1,2,3,4,13,28],[21,26,30,64,66,67,68,69,127,405,427,428,431,432,433,1100,1101],[0]),([0,1,2,3,4,5,105],[0,1,2,10,17,21,26,30,41,61,62,63,64,67,123,387,475,1078,1103,1104],[0]),([0,1,2,3,4,5,13,105],[1,2,10,11,21,30,41,65,67,68,69,70,71,387,475,1078,1103,1104],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_24 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_24 = true := by decide +kernel
-def v0Block8_25 : List NodeSpec := [([0,1,2,3,4,5,13,106],[2,10,11,21,26,30,40,41,65,67,68,69,70,71,150,388,405,1079,1080,1112,1113],[0]),([0,1,2,3,4,13,38],[26,30,40,41,63,64,66,68,69,96,127,434,435,436,437,438,1114,1115],[0]),([0,1,2,3,4,13,39],[11,30,40,41,63,64,68,69,115,123,124,281,282,320,653,719,720],[0]),([0,1,2,3,4,5,228],[0,1,2,8,21,26,30,35,41,61,62,63,64,93,296,300],[0]),([0,1,2,4,5,14,15],[1,2,8,11,40,41,96,127,1123,1124,1125,1126],[0]),([0,1,2,3,4,5,14,16],[1,2,6,8,41,61,62,84,87,89,90,92,127,391,392,394,395,396,397,405,656,1127],[0]),([0,1,2,3,4,5,14,24],[1,2,6,10,21,26,30,40,41,61,62,93,160,176,181,182,391,392,394,395,396,397,656,1130],[0]),([0,1,2,3,4,5,14,25],[1,2,6,10,21,26,30,41,61,62,93,96,188,193,197,198,199,391,392,394,395,396,397,405,656],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_25 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_25 = true := by decide +kernel
-def v0Block8_26 : List NodeSpec := [([0,1,2,3,4,14,27],[11,21,26,30,63,132,202,203,205,216,217,224,392,396,397,525,656,741],[0]),([0,1,2,3,4,14,28],[21,26,30,64,127,384,392,393,396,397,405,427,431,432,433,871,1134,1135],[0]),([0,1,2,3,4,5,14,92],[1,2,8,21,26,28,30,40,41,150,199,391,392,394,395,396,397],[0]),([0,1,2,3,4,5,104],[0,1,2,6,8,17,21,26,30,41,54,61,62,63,64,123,127,1009],[0]),([0,1,2,3,4,5,14,104],[1,2,6,8,21,30,41,54,132,391,392,394,395,396,397,1009],[0]),([0,1,2,3,4,14,38],[26,30,40,41,63,64,96,127,384,393,396,397,434,435,437,438,886,1136,1137],[0]),([0,1,2,3,4,14,39],[11,30,40,41,63,64,115,123,124,125,281,282,319,396,397,656,742,743],[0]),([0,1,2,3,4,5,13],[0,2,21,26,41,61,62,63,64,65,67,68,69,70],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_26 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_26 = true := by decide +kernel
-def v0Block8_27 : List NodeSpec := [([0,1,2,3,4,5,100],[0,2,8,10,21,26,35,40,41,61,62,63,64,96,290,291],[0]),([0,1,2,3,4,15,27],[11,21,26,40,63,75,78,79,202,205,216,217,222,405,659,1140,1141],[0]),([0,1,2,3,4,15,28],[21,26,30,40,64,74,75,78,79,126,127,128,427,428,431,432,433,1152,1153],[0]),([0,1,2,3,4,5,108],[0,2,17,21,26,40,41,61,62,63,64,75,96,1159,1160,1161,1162],[0]),([0,1,2,3,4,5,101],[0,2,8,21,26,30,41,44,61,62,63,64,85,96,150,301,302,405],[0]),([0,1,2,3,4,16,28],[21,30,64,86,87,89,90,127,150,405,427,428,431,432,433,737,1169],[0]),([0,1,2,3,4,5,112],[0,2,17,21,26,30,41,61,62,63,64,87,96,150,405,1176,1177,1178,1179,1180],[0]),([0,1,2,3,4,16,38],[26,30,41,64,86,89,90,92,96,127,405,434,435,436,437,438,737,950,1181],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_27 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_27 = true := by decide +kernel
-def v0Block8_28 : List NodeSpec := [([0,1,2,3,4,5,113],[0,2,21,26,30,41,61,62,63,64,92,94,95,96,150,405,1168,1188,1189],[0]),([0,1,2,3,4,5,274],[0,1,8,21,26,30,41,61,62,63,64,96,150,405,410,412,1190,1191,1192,1193],[0]),([0,1,2,3,4,17,28],[21,30,64,127,150,384,405,411,412,414,415,427,431,432,433,737,871,1194],[0]),([0,1,2,3,4,5,275],[0,1,8,10,17,21,26,30,41,61,62,63,64,96,150,411,1195,1196,1197,1198,1199],[0]),([0,1,2,3,4,17,38],[26,30,41,64,96,127,384,405,412,413,414,415,434,435,437,438,737,886,950,1200],[0]),([0,1,2,3,4,5,276],[0,1,8,10,21,26,30,41,61,62,63,64,96,150,405,413,1201,1202,1203,1204,1205],[0]),([0,1,2,3,4,5,115],[0,1,2,17,21,26,30,35,41,61,62,63,64,96,97,98,608,1206,1207,1208],[0]),([0,1,2,3,4,5,116],[0,2,10,11,21,26,41,61,62,63,64,96,767,768,1209,1210,1211],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_28 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_28 = true := by decide +kernel
-def v0Block8_29 : List NodeSpec := [([0,1,2,3,4,5,117],[0,1,8,21,26,41,61,62,63,64,127,1213,1214,1215,1216,1217],[0]),([0,1,2,3,4,18,27],[11,17,21,26,40,63,64,109,110,202,205,216,217,662,1220,1221],[0]),([0,1,2,3,4,18,28],[17,21,26,40,63,64,98,109,110,127,150,427,431,432,433,1231,1232],[0]),([0,1,2,3,4,5,22],[0,1,2,9,21,30,40,41,61,62,63,64,144,146,147],[0]),([0,1,2,3,5,118],[26,41,62,99,101,105,107,108],[0]),([0,1,2,3,4,5,131],[0,1,2,7,21,30,61,62,63,64,114,116,150,386,1243,1244],[0]),([0,1,2,3,4,5,20],[0,1,8,21,30,41,61,62,63,64,127,150,1247,1248,1249,1250,1251],[0]),([0,1,2,3,4,5,21],[0,2,10,11,21,30,41,61,62,63,64,118,120,150,1254,1255,1256],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_29 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_29 = true := by decide +kernel
-def v0Block8_30 : List NodeSpec := [([0,1,2,3,4,19,38],[30,40,41,63,64,114,127,129,137,434,435,437,438,950,1258,1259],[0]),([0,1,2,3,4,19,39],[11,30,40,41,63,64,115,124,129,137,281,282,405,674,1264,1265],[0]),([0,1,2,3,4,5,151],[0,1,2,9,21,26,30,40,41,61,62,63,64,141,405,1269,1270,1271,1272,1273],[0]),([0,1,2,3,4,5,52],[0,2,10,21,26,30,40,41,61,62,63,64,405,1274,1275,1276,1277,1278,1279],[0]),([0,1,2,3,4,5,53],[0,1,8,21,26,30,40,41,61,62,63,64,127,1281,1282,1283,1284,1285,1286],[0]),([0,1,2,3,4,22,27],[17,21,26,30,40,63,64,132,146,147,202,205,216,217,677,1287,1288],[0]),([0,1,2,3,4,22,28],[21,30,40,63,64,127,141,146,147,150,427,431,432,433,1292,1293],[0]),([0,1,2,3,4,22,38],[26,30,40,41,63,64,96,127,141,146,147,434,435,437,438,1295,1296],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_30 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_30 = true := by decide +kernel
-def v0Block8_31 : List NodeSpec := [([0,1,2,3,4,22,39],[24,26,30,40,41,63,64,115,124,146,147,281,282,405,677,1298,1299],[0]),([0,1,2,3,4,22,55],[17,26,30,40,64,146,147,677,1303,1304,1305,1306],[0]),([0,1,2,3,4,22,56],[26,30,40,63,127,141,146,147,405,737,1307,1308,1309,1310],[0]),([0,1,2,3,4,5,154],[0,1,2,21,35,41,61,62,63,64,149,150,151,1311,1312,1313],[0]),([0,1,2,3,4,5,145],[0,2,10,11,21,35,41,61,62,63,64,128,150],[0]),([0,1,2,3,4,5,156],[0,1,8,21,41,61,62,63,64,150,1316,1317,1318,1319],[0]),([0,1,2,3,4,5,159],[0,1,2,21,30,40,41,61,62,63,64,160,162,439,440,1320,1321],[0]),([0,1,2,3,4,5,168],[0,1,8,21,30,40,41,61,62,63,64,127,1335,1336,1337,1338,1339],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_31 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_31 = true := by decide +kernel
-def v0Block8_32 : List NodeSpec := [([0,1,2,3,4,5,169],[0,2,21,30,40,41,61,62,63,64,166,599,1340,1341,1347],[0]),([0,1,2,3,4,24,38],[30,40,41,64,127,162,176,181,182,434,435,437,438,737,1348],[0]),([0,1,2,3,4,5,172],[0,1,2,21,30,40,61,62,63,64,176,177,178,179,1360,1361],[0]),([0,1,2,3,4,5,178],[0,1,2,21,26,30,41,61,62,63,64,96,188,189,199,1090,1362,1363,1364,1365],[0]),([0,1,2,3,4,5,179],[0,2,21,26,30,41,61,62,63,64,96,199,1366,1367,1368,1369,1370,1373],[0]),([0,1,2,3,4,5,180],[0,1,8,21,26,30,41,61,62,63,64,127,1376,1377,1378,1379,1380,1381],[0]),([0,1,2,3,4,25,28],[21,30,40,63,64,127,189,197,198,199,405,427,431,432,433,1382],[0]),([0,1,2,3,4,25,38],[17,26,30,41,64,96,127,189,193,197,198,434,435,437,438,737,1383],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_32 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_32 = true := by decide +kernel
-def v0Block8_33 : List NodeSpec := [([0,1,2,3,4,5,181],[0,1,2,21,26,30,61,62,63,64,96,193,194,195,196,1386,1387,1388],[0]),([0,1,2,3,4,158],[30,63,64,205,209,211,212,446,680],[0]),([0,1,2,3,4,28,35],[21,30,64,127,150,232,233,254,259,427,431,432,433,1401],[0]),([0,1,2,3,4,28,36],[21,40,64,93,126,127,150,234,235,271,272,427,431,432,433,737,1407],[0]),([0,1,2,3,4,148],[12,30,63,64,115,128,129,405,430,674],[0]),([0,1,2,3,4,5,65],[0,1,2,21,22,26,30,61,62,63,64,150,231,254,875,1403,1412,1419],[0]),([0,1,2,3,4,5,207],[0,1,8,21,26,30,41,61,62,63,64,127,150,1424,1425,1426,1427,1428,1429],[0]),([0,1,2,3,4,5,208],[0,2,21,26,30,41,61,62,63,64,150,451,1405,1406,1430,1431,1432],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_33 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_33 = true := by decide +kernel
-def v0Block8_34 : List NodeSpec := [([0,1,2,3,4,5,79],[0,1,2,17,21,26,30,61,62,63,64,150,259,1435,1436,1437,1438,1439,1440],[0]),([0,1,2,3,4,35,38],[26,30,41,63,64,127,232,233,254,405,434,435,437,438,950,1441],[0]),([0,1,2,3,4,5,83],[0,1,2,21,23,26,35,41,61,62,63,64,150,271,882,1444,1445,1446],[0]),([0,1,2,3,4,5,211],[0,2,21,26,41,61,62,63,64,93,150,1447,1448,1449,1450,1453],[0]),([0,1,2,3,4,5,212],[0,1,8,21,26,41,61,62,63,64,127,150,1454,1455,1456,1457,1458],[0]),([0,1,2,3,4,5,84],[0,1,2,17,21,26,41,61,62,63,64,150,272,1459,1460,1461,1462,1463],[0]),([0,1,2,3,4,187],[12,26,63,64,205,211,405,1119,1353],[0]),([0,1,2,3,4,139],[17,26,63,64,115,126,128,143,277,278,279,680,1120],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test8_34 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Block8_34 = true := by decide +kernel
-def v0Nodes8 : List NodeSpec := v0Block8_0 ++ v0Block8_1 ++ v0Block8_2 ++ v0Block8_3 ++ v0Block8_4 ++ v0Block8_5 ++ v0Block8_6 ++ v0Block8_7 ++ v0Block8_8 ++ v0Block8_9 ++ v0Block8_10 ++ v0Block8_11 ++ v0Block8_12 ++ v0Block8_13 ++ v0Block8_14 ++ v0Block8_15 ++ v0Block8_16 ++ v0Block8_17 ++ v0Block8_18 ++ v0Block8_19 ++ v0Block8_20 ++ v0Block8_21 ++ v0Block8_22 ++ v0Block8_23 ++ v0Block8_24 ++ v0Block8_25 ++ v0Block8_26 ++ v0Block8_27 ++ v0Block8_28 ++ v0Block8_29 ++ v0Block8_30 ++ v0Block8_31 ++ v0Block8_32 ++ v0Block8_33 ++ v0Block8_34
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check8 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Nodes8 = true := by
-  unfold v0Nodes8 checkNodesBT
-  simp only [List.all_append, Bool.and_eq_true]
-  exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨v0Test8_0,v0Test8_1⟩,v0Test8_2⟩,v0Test8_3⟩,v0Test8_4⟩,v0Test8_5⟩,v0Test8_6⟩,v0Test8_7⟩,v0Test8_8⟩,v0Test8_9⟩,v0Test8_10⟩,v0Test8_11⟩,v0Test8_12⟩,v0Test8_13⟩,v0Test8_14⟩,v0Test8_15⟩,v0Test8_16⟩,v0Test8_17⟩,v0Test8_18⟩,v0Test8_19⟩,v0Test8_20⟩,v0Test8_21⟩,v0Test8_22⟩,v0Test8_23⟩,v0Test8_24⟩,v0Test8_25⟩,v0Test8_26⟩,v0Test8_27⟩,v0Test8_28⟩,v0Test8_29⟩,v0Test8_30⟩,v0Test8_31⟩,v0Test8_32⟩,v0Test8_33⟩,v0Test8_34⟩
+lemma v0Check8 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket7 8 v0Nodes8 = true := v0Test8_0
 def v0Bucket8 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes8
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0Bucket8Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 8 xs.toFinset) v0Bucket8 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0Bucket7Ok v0Check8
-def v0Block9_0 : List NodeSpec := [([0,1,2,3,4,5,6],[0,1,12,21,38,39,41,44,61,62,63,64],[0]),([0,1,2,3,4,5,7],[0,2,8,12,21,41,61,62,63,64,314,315,316],[0]),([0,1,2,3,4,5,58],[0,12,21,26,41,61,62,63,64,362,375,376],[0]),([0,1,2,3,4,5,59],[0,12,21,40,41,61,62,63,64,150,472,473,476],[0]),([0,1,2,3,4,5,60],[0,12,21,40,41,61,62,63,64,96,504,508,509],[0]),([0,1,2,3,4,5,61],[0,12,21,30,35,41,61,62,63,64,418,419,559],[0]),([0,1,2,3,5,62],[0,12,61,618,619,680],[0]),([0,1,2,3,5,63],[0,12,61,62,425,426],[0])]
+def v0Block9_0 : List NodeSpec := [([0,1,2,3,4,5],[0,4,10,12,14,15],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0Test9_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Block9_0 = true := by decide +kernel
-def v0Block9_1 : List NodeSpec := [([0,1,2,3,4,5,63],[0,12,21,41,61,62,63,64,96,150,405,425,426,680],[0]),([0,1,2,3,4,5,8],[0,1,8,13,21,26,41,61,62,63,64,506,510,511],[0]),([0,1,2,3,4,5,9],[0,2,21,25,33,34,40,41,42,61,62,63,64,150],[0]),([0,1,2,3,4,5,10],[0,1,8,21,40,41,61,62,63,64,150,350,572,574,575],[0]),([0,1,2,3,4,5,11],[0,2,10,17,21,26,41,46,55,56,59,61,62,63,64],[0]),([0,1,2,3,4,5,12],[0,1,8,21,40,41,61,62,63,64,96,358,373,377,378],[0]),([0,1,2,3,4,5,13],[0,2,10,21,30,41,61,62,63,64,65,68,69,70],[0]),([0,1,2,3,4,5,14],[0,1,8,21,30,41,61,62,63,64,93,391,394,396,397],[0])]
+def v0Nodes9 : List NodeSpec := v0Block9_0
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Test9_1 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Block9_1 = true := by decide +kernel
-def v0Block9_2 : List NodeSpec := [([0,1,2,3,4,5,15],[0,2,21,40,41,61,62,63,64,72,78,79,80,96],[0]),([0,1,2,3,4,5,16],[0,2,21,41,61,62,63,64,84,89,90,96,150,405,680],[0]),([0,1,2,3,4,5,17],[0,1,8,10,21,41,61,62,63,64,96,150,405,410,414,415,680],[0]),([0,1,2,3,4,5,18],[0,21,26,41,61,62,63,64,96,97,99,109,110],[0]),([0,1,2,3,4,5,19],[0,7,21,30,41,61,62,63,64,129,135,137,150],[0]),([0,1,2,3,4,5,22],[0,9,21,26,30,40,41,61,62,63,64,144,146,147,405],[0]),([0,1,2,3,4,5,23],[0,21,41,61,62,63,64,149,150,155,157,158],[0]),([0,1,2,3,4,5,24],[0,21,40,41,61,62,63,64,160,181,182,680],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test9_2 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Block9_2 = true := by decide +kernel
-def v0Block9_3 : List NodeSpec := [([0,1,2,3,4,5,25],[0,21,26,41,61,62,63,64,96,188,197,198,680],[0]),([0,1,2,3,4,27],[21,63,64,202,216,680],[0]),([0,1,2,3,4,28],[12,21,63,64,427,432],[0]),([0,1,2,3,4,5,35],[0,21,22,30,41,61,62,63,64,150,232,233,680],[0]),([0,1,2,3,4,5,36],[0,21,23,41,61,62,63,64,150,234,235,680],[0]),([0,1,2,3,4,38],[12,41,63,64,435,437],[0]),([0,1,2,3,4,39],[41,63,64,124,281,680],[0])]
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Test9_3 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Block9_3 = true := by decide +kernel
-def v0Nodes9 : List NodeSpec := v0Block9_0 ++ v0Block9_1 ++ v0Block9_2 ++ v0Block9_3
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check9 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Nodes9 = true := by
-  unfold v0Nodes9 checkNodesBT
-  simp only [List.all_append, Bool.and_eq_true]
-  exact ⟨⟨⟨v0Test9_0,v0Test9_1⟩,v0Test9_2⟩,v0Test9_3⟩
+lemma v0Check9 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket8 9 v0Nodes9 = true := v0Test9_0
 def v0Bucket9 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes9
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
 lemma v0Bucket9Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 9 xs.toFinset) v0Bucket9 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0Bucket8Ok v0Check9
-def v0Block10_0 : List NodeSpec := [([0,1,2,3,4,5],[0,61,63,64],[0])]
 set_option maxRecDepth 200000 in
 set_option maxHeartbeats 0 in
-lemma v0Test10_0 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket9 10 v0Block10_0 = true := by decide +kernel
-def v0Nodes10 : List NodeSpec := v0Block10_0
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Check10 : checkNodesBT v0W v0G v0Mask v0Pools v0Autos v0Bucket9 10 v0Nodes10 = true := v0Test10_0
-def v0Bucket10 : BT (List (List Nat)) := buildBucketsBT v0W v0Nodes10
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Bucket10Ok : btAll (fun bk => ∀ xs ∈ bk, Impossible v0G 10 xs.toFinset) v0Bucket10 := buildBucketsBT_sound (by decide) v0Pairs v0WOk v0PoolsOk v0AutosOk v0Bucket9Ok v0Check10
-set_option maxRecDepth 200000 in
-set_option maxHeartbeats 0 in
-lemma v0Bound : Lower v0R v0G 11 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 3,3,11),(VAR 4,3,19),(VAR 5,6,38)]) (by decide +kernel) v0Bucket10Ok (by decide +kernel)
+lemma v0Bound : Lower v0R v0G 10 := lower_of_forestBT (essPairs := [(VAR 0,6,7),(VAR 1,5,7),(VAR 2,3,7),(VAR 3,3,11),(VAR 4,3,19),(VAR 5,6,38)]) (by decide +kernel) v0Bucket9Ok (by decide +kernel)
 
 open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity
-
-def fn (x : Fin 6 → Bool) := (16927035114738215040 : Nat).testBit (tableIndex x)
 def sample (r : Row) (i : Fin 6) := r.val.testBit i.val
-def witness : Circuit := ⟨[⟨.and, [0,1]⟩, ⟨.and, [1,2]⟩, ⟨.or, [2,4]⟩, ⟨.and, [2,5]⟩, ⟨.or, [3,4]⟩, ⟨.and, [0,10]⟩, ⟨.or, [3,9]⟩, ⟨.or, [7,11]⟩, ⟨.and, [8,12]⟩, ⟨.or, [6,14]⟩, ⟨.and, [13,15]⟩], 16⟩
-theorem upper : HasCircuitSize 6 fn 11 :=
-  ⟨witness,by simp [witness,FanInTwo],by decide,by decide +kernel⟩
-
-theorem lower (s : Nat) (has : HasCircuitSize 6 fn s) : 11 ≤ s := by
+theorem lower (s : Nat) (has : HasCircuitSize 6 MixedCase.fn s) : 11 ≤ s := by
   obtain ⟨C,fan,sz,ev⟩ := has
-  have cnt := circuit_lower_on_samples (f:=fn) v0R v0G false (by decide) (by decide)
+  by_contra! small
+  have cnt := circuit_lower_on_samples (f:=MixedCase.fn) v0R v0G false (by decide) (by decide)
     (by decide) (by decide) sample (by decide +kernel) (by decide +kernel) v0Bound fan ev
-  change 11 ≤ C.gates.countP isBin at cnt
-  change C.gates.length ≤ s at sz
-  exact cnt.trans (List.countP_le_length.trans sz)
+  change 10 ≤ C.gates.countP isBin at cnt
+  have len : C.gates.length ≤ s := sz
+  have le := List.countP_le_length (l:=C.gates) (p:=isBin)
+  have all := List.countP_eq_length.mp (show C.gates.countP isBin=C.gates.length by omega)
+  have mono : Monotone2 C := by
+    intro gate hg
+    obtain ⟨allowed,arity⟩ := fan gate hg
+    have op := all gate hg
+    simp only [Set.mem_insert_iff,Set.mem_singleton_iff] at allowed
+    rcases allowed with a|a|a
+    · exact ⟨Or.inl a,arity⟩
+    · exact ⟨Or.inr a,arity⟩
+    · simp [isBin,a] at op
+  exact (Nat.not_lt_of_ge ((MixedCase.monoLower C mono ev).trans sz)) small
+
 end GraphWideHeader
 end PEqualNP.Outside.V_meta_78562__k11_aux
+
 theorem PEqualNP.Outside.V_meta_78562__k11 : (PEqualNP.MetaComplexity.HasCircuitSize 6 (fun x : Fin 6 → Bool => (16927035114738215040 : ℕ).testBit (PEqualNP.MetaComplexity.tableIndex x)) 11 ∧
-  ∀ t : ℕ, PEqualNP.MetaComplexity.HasCircuitSize 6 (fun x : Fin 6 → Bool => (16927035114738215040 : ℕ).testBit (PEqualNP.MetaComplexity.tableIndex x)) t → 11 ≤ t) := ⟨PEqualNP.Outside.V_meta_78562__k11_aux.GraphWideHeader.upper, PEqualNP.Outside.V_meta_78562__k11_aux.GraphWideHeader.lower⟩
+  ∀ t : ℕ, PEqualNP.MetaComplexity.HasCircuitSize 6 (fun x : Fin 6 → Bool => (16927035114738215040 : ℕ).testBit (PEqualNP.MetaComplexity.tableIndex x)) t → 11 ≤ t) := ⟨PEqualNP.Outside.V_meta_78562__k11_aux.MixedCase.upper, PEqualNP.Outside.V_meta_78562__k11_aux.GraphWideHeader.lower⟩
