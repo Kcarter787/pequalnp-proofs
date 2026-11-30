@@ -2286,6 +2286,165 @@ theorem gurvich_dead {T : W} {raw ws : List W} {cap : Nat} {h : Hint}
 end MonoGurvich64141
 
 namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+
+def rowBits {α : Type} (rows : List α) (f : α → Bool) : Nat :=
+  rows.foldr (fun r acc => (acc <<< 1) ||| (if f r then 1 else 0)) 0
+theorem rowBits_at {α : Type} (rs : List α) (f : α → Bool) (i : Nat) :
+    (rowBits rs f).testBit i = if h : i < rs.length then f rs[i] else false := by
+  induction rs generalizing i with
+  | nil => simp [rowBits]
+  | cons r rs ih =>
+    cases i with
+    | zero =>
+      simp only [rowBits,List.foldr_cons,Nat.testBit_or,Nat.testBit_shiftLeft,
+        Nat.not_le.2 Nat.zero_lt_one,decide_false,Bool.false_and,Bool.false_or,
+        List.length_cons,Nat.zero_lt_succ,dite_true,List.getElem_cons_zero]
+      cases f r <;> simp
+    | succ i =>
+      simp only [rowBits,List.foldr_cons,Nat.testBit_or,Nat.testBit_shiftLeft,
+        Nat.succ_le_succ (Nat.zero_le i),decide_true,Bool.true_and,Nat.add_sub_cancel,
+        List.length_cons,Nat.succ_lt_succ_iff,List.getElem_cons_succ]
+      have h : (if f r = true then 1 else 0).testBit (i+1)=false := by
+        cases f r <;> simp [Nat.testBit_succ]
+      rw [h,Bool.or_false]; exact ih i
+abbrev Marked := W × Nat × Nat
+def mark (ps : List (Row × Row)) (w : W) : Marked :=
+  (w,rowBits ps (fun a => obs w a.1),rowBits ps (fun a => !obs w a.2))
+def markedGate (o : Bool) (a b : Marked) : Marked :=
+  (word o a.1 b.1, if o then a.2.1 ||| b.2.1 else a.2.1 &&& b.2.1,
+      if o then a.2.2 &&& b.2.2 else a.2.2 ||| b.2.2)
+theorem markedGate_eq (ps : List (Row × Row)) (o : Bool) (a b : W) :
+    markedGate o (mark ps a) (mark ps b)=mark ps (word o a b) := by
+  refine Prod.ext ?_ ?_
+  · rfl
+  apply Prod.ext <;> apply Nat.eq_of_testBit_eq <;> intro i <;>
+    cases o <;> by_cases h : i < ps.length <;>
+    simp [markedGate,mark,Nat.testBit_and,Nat.testBit_or,rowBits_at,h,obs_word,meetW,Bool.not_and,Bool.not_or]
+
+def hits (a : Marked) : Nat := a.2.1 &&& a.2.2
+def hitUnion (ws : List Marked) : Nat := ws.foldr (fun a b => hits a ||| b) 0
+theorem hitUnion_at (ps : List (Row × Row)) (ws : List W) (i : Nat) :
+    (hitUnion (ws.map (mark ps))).testBit i = if h : i<ps.length then
+      ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2) else false := by
+  induction ws with
+  | nil => simp [hitUnion]
+  | cons w ws ih =>
+    simp only [List.map_cons,hitUnion,List.foldr_cons,Nat.testBit_or,hits,mark,Nat.testBit_and,rowBits_at,
+      List.any_cons]
+    change (_ || (hitUnion (ws.map (mark ps))).testBit i)=_
+    rw [ih]
+    split <;> simp
+def essentialPairs (T : W) (ps : List (Row × Row)) :=
+  rowBits ps (fun a => obs T a.1 && !obs T a.2)
+theorem hitUnion_eq (T : W) (ps : List (Row × Row)) (ws : List W) :
+    ((essentialPairs T ps &&& hitUnion (ws.map (mark ps))) == essentialPairs T ps) =
+       !(failPair T ps ws) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [beq_iff_eq,Bool.not_eq_true',failPair,List.any_eq_false]
+  constructor
+  · intro eq pair mem
+    obtain ⟨i,bound,he⟩ := List.mem_iff_getElem.mp mem
+    subst pair
+    have bit:=congrArg (fun h : Nat => h.testBit i) eq
+    simp only [Nat.testBit_and,essentialPairs,rowBits_at,hitUnion_at,bound,dite_true] at bit
+    simp only [counter]
+    generalize obs T ps[i].1=x at *
+    generalize obs T ps[i].2=y at *
+    generalize ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2)=z at *
+    cases x <;> cases y <;> cases z <;> simp_all
+  · intro all
+    apply Nat.eq_of_testBit_eq;intro i
+    simp only [Nat.testBit_and,essentialPairs,rowBits_at,hitUnion_at]
+    split
+    next h =>
+      have e:=all ps[i] (List.getElem_mem h)
+      simp only [counter] at e
+      generalize obs T ps[i].1=x at *
+      generalize obs T ps[i].2=y at *
+      generalize ws.any (fun w => obs w ps[i].1 && !obs w ps[i].2)=z at *
+      cases x <;> cases y <;> cases z <;> simp_all
+    · rfl
+end MonoFront64141
+
+namespace MonoFront64141
+open MonoSlice64141 MonoAuto64141
+
+theorem singles_map_cov {α β : Type} (f : α → β) (ws : List α) :
+    singles (ws.map f) = (singles ws).map (fun (a,r) => (f a,r.map f)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.map_cons,singles,ih,List.map_map]
+    rfl
+theorem pairs_map_cov {α β : Type} (f : α → β) (ws : List α) :
+    pairs (ws.map f) = (pairs ws).map (fun (a,b,r) => (f a,f b,r.map f)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [List.map_cons,pairs,ih,singles_map_cov,List.map_map,List.map_append]
+    rfl
+def markedChoices (a b : Marked) (r : List Marked) := [r,a::r,b::r,a::b::r]
+theorem markedChoices_eq (ps : List (Row × Row)) (a b : W) (r : List W) :
+    markedChoices (mark ps a) (mark ps b) (r.map (mark ps)) =
+    (keepChoices a b r).map (List.map (mark ps)) := by rfl
+def covChildren (T : W) (raw : List W) (k : Nat) (ws : List W) (ps : List (Row × Row))
+    (exceptions : Nat) : List (List W) :=
+  let required := essentialPairs T ps
+  (pairs (ws.map (mark ps))).flatMap fun (a,b,r) =>
+    [false,true].flatMap fun op =>
+      let z := markedGate op a b
+      if quickGate T raw ws exceptions a.1 b.1 z.1 then
+        ((markedChoices a b r).filter (fun l => decide (l.length ≤ k) &&
+          ((required &&& (hits z ||| hitUnion l)) == required))).map
+            (fun l => z.1 :: l.map Prod.fst)
+      else []
+theorem flat_cov_congr {α β : Type} {xs : List α} {f g : α → List β}
+    (h : ∀ x ∈ xs, f x=g x) : xs.flatMap f=xs.flatMap g := by
+  induction xs with
+  | nil => rfl
+  | cons w ws ih => simp only [List.flatMap_cons]; rw [h w List.mem_cons_self,ih (fun a ha => h a (List.mem_cons_of_mem _ ha))]
+theorem markFirst_cov (ps : List (Row × Row)) (w : W) : (mark ps w).1=w := rfl
+theorem covChildren_eq (T raw k ws ps ex) : covChildren T raw k ws ps ex =
+    (quickChildren T raw k ws ex).filter (fun s => !(failPair T ps s)) := by
+  unfold covChildren quickChildren
+  rw [pairs_map_cov]
+  simp only [List.flatMap_map,List.filter_flatMap]
+  apply flat_cov_congr
+  intro ⟨a,b,r⟩ _
+  simp only [Function.comp_apply,List.filter_flatMap]
+  apply flat_cov_congr
+  intro op _
+  rw [markedGate_eq]
+  simp only [markFirst_cov]
+  by_cases good : quickGate T raw ws ex a b (word op a b)=true
+  · simp only [good,ite_true]
+    change (((markedChoices (mark ps a) (mark ps b) (r.map (mark ps))).filter _).map _)=_
+    rw [markedChoices_eq]
+    simp only [List.filter_map,List.map_map,List.filter_filter]
+    simp only [Function.comp_apply,List.length_map,List.map_map]
+    congr 1
+    · funext l
+      simp [Function.comp_def,List.map_map,mark]
+    · congr 1
+      funext l
+      simp only [Function.comp_apply,List.length_map]
+      have eq:=hitUnion_eq T ps (word op a b::l)
+      change ((_ &&& (hits (mark ps (word op a b)) ||| hitUnion (l.map (mark ps)))) == _)=_ at eq
+      rw [eq,Bool.and_comm]
+  · simp [good]
+def covRoutedTest {T raw} (acts : List (Action T raw)) (tab : MapTree PlanNode) (db : MapTree Annotated)
+    (k : Nat) (node : PlanNode) (exceptions base hints : Nat) :=
+  let rest := covChildren T raw k node.ws node.pairs exceptions
+  decide node.ws.Nodup && !(node.ws.contains T) && replay (reason acts tab db k) node.pools base rest hints
+theorem covRoutedDead {T raw k} {acts : List (Action T raw)} {tab db node e b h}
+    (ct : Consistent T raw k tab) (pd : poolDBValid T db)
+    (ok : covRoutedTest acts tab db k node e b h=true) : Dead T raw (k+1) node.ws := by
+  apply fastRoutedDead ct pd (e:=e) (b:=b) (h:=h)
+  simpa only [covRoutedTest,covChildren_eq,fastRoutedTest] using ok
+end MonoFront64141
+
+namespace MonoFront64141
 open MonoAuto64141 MonoGurvich64141
 def unpackGHint (v : Nat) : Hint :=
   let slot :=  fun i => (v >>> (5*i)) % 32
@@ -2295,7 +2454,7 @@ def hybridNode {T raw} (acts : List (Action T raw)) (prev : MapTree PlanNode) (d
     (k : Nat) (node : PlanNode) :=
   match node.pools with
   | [hint] => decide node.ws.Nodup && decide (k+2≤node.ws.length) && gurvichTest T node.ws (unpackGHint hint)
-  | e :: b :: h :: reasons => fastRoutedTest acts prev db k {node with pools:=reasons} e b h
+  | e :: b :: h :: reasons => covRoutedTest acts prev db k {node with pools:=reasons} e b h
   | _ => false
 theorem hybridNodeDead {T raw k} {acts : List (Action T raw)} {prev db node}
     (ct : Consistent T raw k prev) (pd : poolDBValid T db)
@@ -2305,7 +2464,7 @@ theorem hybridNodeDead {T raw k} {acts : List (Action T raw)} {prev db node}
   next hint h =>
     simp only [Bool.and_eq_true,decide_eq_true_eq] at ok
     exact gurvich_dead ok.1.1 ok.1.2 ok.2
-  next e b h rs he => exact fastRoutedDead (node:={node with pools:=rs}) ct pd ok
+  next e b h rs he => exact covRoutedDead (node:={node with pools:=rs}) ct pd ok
   next => contradiction
 theorem hybridLevel {T raw k} {acts : List (Action T raw)} {prev db tab}
     (ct : Consistent T raw k prev) (pd : poolDBValid T db)
